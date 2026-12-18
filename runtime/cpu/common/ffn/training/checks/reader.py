@@ -46,9 +46,10 @@ def canonical(mode):
 
 
 def read_rows(rows,p):
-    issues=[];mode=p.get('mode');hardware=p.get('hardware');minimum=1 if hardware=='m1' else 2
-    plan=canonical(mode);grid=[8,32,128,13,61,97,203,512]+([1,2,64,192] if hardware=='m1' else [2])
-    if mode not in ('run','smoke') or hardware not in ('m1','x86') or type(p.get('minimum_n')) is not int or p.get('minimum_n')!=minimum:issues.append('mode/hardware/domain')
+    issues=[];mode=p.get('mode');hardware=p.get('hardware');minimum=p.get('minimum_n')
+    plan=canonical(mode);grid=[8,32,128,13,61,97,203,512]+([1,2,64,192] if minimum==1 else [2])
+    domain=type(minimum) is int and ((hardware=='m1' and minimum==1) or (hardware=='x86' and minimum in (1,2)))
+    if mode not in ('run','smoke') or hardware not in ('m1','x86') or not domain:issues.append('mode/hardware/domain')
     if p.get('expected_layers')!=plan or not identical(p.get('export_grid'),grid) or not identical(p.get('synthetic_grid'),[128,13,minimum]):issues.append('canonical plan/grid')
     expected=Counter()
     for export,layers in plan.items():

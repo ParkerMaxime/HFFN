@@ -10,25 +10,25 @@ import json,re
 def edge_operation(direction, *, native=False, weight='weight'):
     if direction not in ('down','input'):
         raise ValueError('unknown fused edge direction')
-    if native:
-        weight='down' if direction=='down' else 'up'
-    reduced='st' if native else 'reduced'
-    intrinsic='simd_sum' if native else 'metal::simd_sum'
-    base='F*D+' if native and direction=='down' else 'UN+' if direction=='down' else ''
+    if not native:
+        raise ValueError('the Torch ABI of the fused edge operation was retired (C01 d-2): native=True only')
+    weight='down' if direction=='down' else 'up'
+    reduced='st'
+    intrinsic='simd_sum'
+    base='F*D+' if direction=='down' else ''
     lines=[f'float w={weight}[p],dot=0.0f;']
     for k in range(4):
         value=f'gy[o*N+n{k}]' if direction=='down' else f'gz[r*N+n{k}]'
-        left=(f'h{k}' if native else f'act[r*N+n{k}]') if direction=='down' else 'v'
+        left=f'h{k}' if direction=='down' else 'v'
         right='v' if direction=='down' else f'x[i*N+n{k}]'
         lines.append(f'    if(n{k}<N) {{ float v={value}; a{k}+=w*v; dot+={left}*{right}; }}')
     lines += [f'    float {reduced}={intrinsic}(dot);',
               f'    if(lane==0u) partial[({base}p)*OWNER_TILES+tile]={reduced};' if base else
               f'    if(lane==0u) partial[p*OWNER_TILES+tile]={reduced};']
     source='\n'.join(lines)
-    if native:
-        # Only lexical whitespace changes; the expressions are generated once.
-        source=re.sub(r'(?<=\w)\s+(?=\w)','\x01',source)
-        source=re.sub(r'\s+','',source).replace('\x01',' ')
+    # Only lexical whitespace changes; the expressions are generated once.
+    source=re.sub(r'(?<=\w)\s+(?=\w)','\x01',source)
+    source=re.sub(r'\s+','',source).replace('\x01',' ')
     return source
 
 def emit_header(path):

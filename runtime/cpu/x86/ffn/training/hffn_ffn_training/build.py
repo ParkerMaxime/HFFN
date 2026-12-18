@@ -15,7 +15,7 @@ import _imp
 import sys as _sys
 from pathlib import Path
 
-from hffn_x86_common.inference import FLAGS, INFERENCE, build, inference_lib, sha256  # noqa: F401
+from hffn_x86_common.inference import DOWN_TOKEN_CONTIGUOUS, FLAGS, INFERENCE, build, inference_lib, sha256  # noqa: F401
 
 HERE = Path(__file__).resolve()
 LEAF = HERE.parents[1]
@@ -47,7 +47,7 @@ def _recipe():
 
 def training_lib() -> Path:
     return _recipe().build(TRAINING, BUILD, "g++", FLAGS, "so",
-                           extra_flags=("-DHFFN_G4_DOWN_TOKEN_CONTIGUOUS",), dependencies=(HEADER,))
+                           extra_flags=(DOWN_TOKEN_CONTIGUOUS,), dependencies=(HEADER,))
 
 
 def sources() -> dict[str, str]:

@@ -11,7 +11,7 @@ _COMMON = next(p for p in Path(__file__).resolve().parents if (p / "runtime" / "
 if str(_COMMON) not in sys.path:
     sys.path.insert(0, str(_COMMON))
 
-from hffn_x86_common.inference import InferenceKernel, inference_lib, inference_n1_lib  # noqa: E402
+from hffn_x86_common.inference import InferenceKernel, TrainingInferenceForward, inference_lib, inference_n1_lib  # noqa: E402
 
 from hffn_pythia.compact_format import G4_GROUPS, HFFNCompactG4Layer, HFFNDualRoute  # noqa: E402
 from .forward_route_check import check_forward_route  # noqa: E402  (the shared copy, joined to this package by its path)
@@ -23,24 +23,9 @@ INFERENCE_THREADS = G4_GROUPS
 INFERENCE_MIN_N = 1
 
 
-class _TrainingInferenceForward:
-    """Route the N = 1 training call to its dedicated sibling inference entry."""
-
-    def __init__(self, kernel: InferenceKernel):
-        self._kernel = kernel
-
-    def forward_dual_slots_nt(self, threads, x_nt, hidden_groups, b_up, up_offsets, up_idx, up_val, b_down,
-                              down_output_offsets, down_hidden, down_val, down_slots, output_groups, n, h, f,
-                              x_t, y_nt, y_t, z, activation, timing):
-        forward = self._kernel.forward_dual_slots_n1_nt if n == 1 else self._kernel.forward_dual_slots_nt
-        forward(threads, x_nt, hidden_groups, b_up, up_offsets, up_idx, up_val, b_down,
-                down_output_offsets, down_hidden, down_val, down_slots, output_groups, n, h, f,
-                x_t, y_nt, y_t, z, activation, timing)
-
-
-def open_inference_forward(layers: tuple[HFFNCompactG4Layer, ...], routes: tuple[HFFNDualRoute, ...]) -> _TrainingInferenceForward:
+def open_inference_forward(layers: tuple[HFFNCompactG4Layer, ...], routes: tuple[HFFNDualRoute, ...]) -> TrainingInferenceForward:
     """The inference kernel of the forward, after the structural checks of every layer (once, at load)."""
     kernel = InferenceKernel(inference_lib(), inference_n1_lib())
     for index, (layer, route) in enumerate(zip(layers, routes)):
         check_forward_route(index, layer, route, INFERENCE_THREADS)
-    return _TrainingInferenceForward(kernel)
+    return TrainingInferenceForward(kernel)

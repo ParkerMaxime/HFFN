@@ -10,32 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from hffn_pythia.compact_format import reverse_route
 
 FORMAT = "hffn_training_compact_g4_v2"
 GROUPS = 4
-
-
-def balanced_groups(cost: torch.Tensor, groups: int = GROUPS) -> torch.Tensor:
-    """The partition of ``hffn_pythia.compact_format.balanced_group_offsets`` (and of the inference loader for T = groups)."""
-    total, boundaries, cumulative, target = int(cost.sum()), [0], 0, 1
-    for index, value in enumerate(cost.tolist()):
-        cumulative += int(value)
-        while target < groups and cumulative >= round(total * target / groups):
-            boundaries.append(index + 1)
-            target += 1
-    while len(boundaries) < groups:
-        boundaries.append(boundaries[-1])
-    boundaries.append(cost.numel())
-    return torch.tensor(boundaries, dtype=torch.int32)
-
-
-def _reverse(offsets: torch.Tensor, index: torch.Tensor, d_ff: int, d_model: int):
-    count = torch.bincount(index.long(), minlength=d_model).to(torch.int32)
-    by_feature = torch.zeros(d_model + 1, dtype=torch.int32)
-    by_feature[1:] = torch.cumsum(count, 0)
-    slots = torch.argsort(index.long(), stable=True)
-    owner = torch.repeat_interleave(torch.arange(d_ff), offsets.diff().long())
-    return by_feature, slots.to(torch.int32).contiguous(), owner[slots].to(torch.int16).contiguous(), balanced_groups(count)
 
 
 @dataclass
@@ -81,8 +59,8 @@ def load(path: Path) -> Layer:
     f32 = lambda key: raw[key].contiguous().float().clone()  # noqa: E731
     up_offsets, down_offsets = i32("up_row_offsets"), i32("down_row_offsets")
     up_idx, down_idx = i16("up_idx"), i16("down_idx")
-    down = _reverse(down_offsets, down_idx, d_ff, d_model)
-    up = _reverse(up_offsets, up_idx, d_ff, d_model)
+    down = reverse_route(down_offsets, down_idx, d_ff, d_model)
+    up = reverse_route(up_offsets, up_idx, d_ff, d_model)
     groups = i32("group_hidden_offsets")
     if groups.numel() != GROUPS + 1 or int(groups[0]) != 0 or int(groups[-1]) != d_ff:
         raise ValueError(f"{path}: invalid G4 partition")
@@ -98,8 +76,8 @@ def from_compact(name: str, compact) -> Layer:
     groups = t(compact.groups, torch.int32)
     if groups.numel() != GROUPS + 1 or int(groups[0]) != 0 or int(groups[-1]) != compact.d_ff:
         raise ValueError(f"{name}: invalid G4 partition")
-    down = _reverse(down_offsets, down_idx, compact.d_ff, compact.d_model)
-    up = _reverse(up_offsets, up_idx, compact.d_ff, compact.d_model)
+    down = reverse_route(down_offsets, down_idx, compact.d_ff, compact.d_model)
+    up = reverse_route(up_offsets, up_idx, compact.d_ff, compact.d_model)
     return Layer(name, compact.d_model, compact.d_ff, groups, up_offsets, up_idx, t(compact.up_val, torch.float32),
                  t(compact.b_up, torch.float32), down_offsets, down_idx, t(compact.down_val, torch.float32),
                  t(compact.b_down, torch.float32), *down, *up)

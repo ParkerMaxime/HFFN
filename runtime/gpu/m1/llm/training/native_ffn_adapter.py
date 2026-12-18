@@ -33,6 +33,11 @@ BRIDGE_PATH = Path(__file__).resolve().parent / "build" / "native_ffn_bridge.so"
 
 
 def _load_bridge():
+    # Bare import name, on purpose (2026-12-06): a name unique per library file makes a second tree's bridge (the
+    # published view's) load as a second module, and pybind11 then refuses its `BlitQueue` ("already registered"; the
+    # class is not `module_local`). With the bare name that second tree is handed this module back (pybind11 3 caches
+    # modules by import name alone): the bridge is a thin buffer/blit helper, the kernels live in `libhffn_train.dylib`,
+    # loaded per tree by ctypes. This is a declared limit of the adapter.
     loader = importlib.machinery.ExtensionFileLoader("native_ffn_bridge", str(BRIDGE_PATH))
     spec = importlib.util.spec_from_file_location("native_ffn_bridge", BRIDGE_PATH, loader=loader)
     if spec is None or not BRIDGE_PATH.is_file():
@@ -49,18 +54,24 @@ STORAGE_PRIVATE = int(bridge.STORAGE_PRIVATE)
 POOL_ALIGNMENT = 256  # bytes; F11
 # Native configuration of the 2c cells: owner_tile and flat_adamw_pool keep their
 # owner defaults; "--n" is prepended per context.
-NATIVE_ARGUMENTS = ("--accum-steps", "1", "--shared-readonly", "--cache-gelu-grad")
+# "--bound-gradients" : the context owns no flat gradient pool; each backward writes the compact
+# gradients straight into the caller's grad_flat (late-bound destination, zero filled in the backward command buffer).
+NATIVE_ARGUMENTS = ("--accum-steps", "1", "--shared-readonly", "--cache-gelu-grad", "--bound-gradients")
+# the saved-forward mode is the bound-gradients mode — the existing
+# "--bound-gradients" creation flag above selects it, no new switch. A bound context owns no native z / h and has no forward
+# recompute; each backward reads the Torch forward's z and act of the same layer-call. Unbound contexts (the ffn leaf) are
+# byte-for-byte as the unmodified route.
 PARAMETER_VIEWS = ("up", "down", "bup", "bdown")
 # The dedicated optimizer context of a layer: N = 1, owner policy of the leaf.
 # "--optimizer-only": the owner allocates only the flat AdamW state, no backward buffers.
+# No gradient pool either: each update reads the caller's flat.grad, bound per call.
 OPTIMIZER_ARGUMENTS = ("--n", "1", "--accum-steps", "1", "--shared-readonly", "--adamw-llm-policy", "--optimizer-only")
 MOMENT_VIEWS = (("m_up", "m_down", "m_bup", "m_bdown"), ("v_up", "v_down", "v_bup", "v_bdown"))
 # Declared test switch of the optimizer gates only: None outside them.
-OPTIMIZER_FAULTS = frozenset({"F_scalar", "F_stale", "F_skip_blit", "F_keep_grad"})
-GRADIENT_VIEWS = ("g_up", "g_down", "g_bup", "g_bdown")
+OPTIMIZER_FAULTS = frozenset({"F_scalar", "F_stale"})
 # Declared test switch, for the gates only: an adapter's ``test_fault`` is None outside them.
-TEST_FAULTS = frozenset({"F2_clear_before_blit", "F3_skip_clear", "F4_skip_version", "F5_alias_staging",
-                         "F9_alloc_after_barrier", "F10_scale"})
+# F2 (clear before blit) and F3 (skip clear) acted on the blit and the host clear that the bound destination removes.
+TEST_FAULTS = frozenset({"F4_skip_version", "F5_alias_staging", "F9_alloc_after_barrier", "F10_scale"})
 # F6 acts on the support conversion, at construction (``fault_prepare``), not per call.
 PREPARE_FAULTS = frozenset({"F6_permute_slots"})
 
@@ -112,13 +123,13 @@ def support_payload(spec, fault: str | None = None) -> dict:
 
 
 class _Context:
-    """The native context of one (layer, N), its persistent staging tensors and its blit queue."""
+    """The native context of one (layer, N) and its persistent staging tensors."""
 
-    __slots__ = ("n", "native", "queue", "x_stage", "gy_stage", "gx_stage")
+    __slots__ = ("n", "native", "x_stage", "gy_stage", "gx_stage")
 
     def __init__(self, n: int) -> None:
         self.n = n
-        self.native = self.queue = self.x_stage = self.gy_stage = self.gx_stage = None
+        self.native = self.x_stage = self.gy_stage = self.gx_stage = None
 
     def release(self) -> None:
         # The native context borrows the staging buffers: it is closed first, the staging tensors are dropped last.
@@ -128,21 +139,16 @@ class _Context:
                 self.native.close()
         finally:
             self.native = None
-            try:
-                if self.queue is not None:
-                    self.queue.close()
-            finally:
-                self.queue = None
-                self.x_stage = self.gy_stage = self.gx_stage = None
+            self.x_stage = self.gy_stage = self.gx_stage = None
 
 
 class _OptimizerContext:
-    """The dedicated native optimizer context of one layer and its blit queue (never discarded by a backward error)."""
+    """The dedicated native optimizer context of one layer (never discarded by a backward error)."""
 
-    __slots__ = ("native", "queue")
+    __slots__ = ("native",)
 
     def __init__(self) -> None:
-        self.native = self.queue = None
+        self.native = None
 
     def release(self) -> None:
         torch.mps.synchronize()
@@ -151,9 +157,6 @@ class _OptimizerContext:
                 self.native.close()
         finally:
             self.native = None
-            if self.queue is not None:
-                self.queue.close()
-            self.queue = None
 
 
 class NativeFFNAdapter:
@@ -218,7 +221,7 @@ class NativeFFNAdapter:
             start += count
 
     def prepare(self, n: int) -> None:
-        """Creates the native context of N, its staging tensors and its blit queue, and binds them once.
+        """Creates the native context of N and its staging tensors, and binds them once.
 
         One context is resident per layer: preparing an N first discards this layer's
         contexts of every other N. A context holds no state across calls (its gradients are cleared at step 7 of
@@ -234,6 +237,7 @@ class NativeFFNAdapter:
         for other in [key for key in self._contexts if key != n]:
             self._discard(other)
         handle, offset = self._bind_flat()
+        # "--bound-gradients" (in NATIVE_ARGUMENTS) creates the saved-forward context: no native z / h, saved route only.
         arguments = ("--n", str(n), *NATIVE_ARGUMENTS)
         bundle = self._bundle(self.payload, arguments)
         context = _Context(n)
@@ -248,7 +252,7 @@ class NativeFFNAdapter:
                                                     parameters=(handle, offset, self.pool))
             self._check_parameter_views(context.native, handle, offset)
             context.native.bind_activations(x=[x], gy=[gy], gx=gx)
-            context.queue = bridge.BlitQueue()
+            context.native.arm_bound_gradients()  # after bind_activations, which rebuilds the staged tables
         except BaseException:
             context.release()
             raise
@@ -269,7 +273,7 @@ class NativeFFNAdapter:
                                                       parameters=(handle, offset, self.pool))
             self._check_parameter_views(optimizer.native, handle, offset)
             optimizer.native.enable_caller_managed_step()
-            optimizer.queue = bridge.BlitQueue()
+            optimizer.native.arm_bound_input()  # cold, once: records the update-row entries that name the placeholder
         except BaseException:
             optimizer.release()
             raise
@@ -279,9 +283,15 @@ class NativeFFNAdapter:
     def optimizer_updates(self) -> int:
         return int(self._optimizer.native.completed_updates) if self._optimizer is not None else 0
 
-    def optimizer_step(self, scalars: tuple[float, ...], grad: torch.Tensor) -> None:
+    def optimizer_step(self, scalars: tuple[float, ...], grad: torch.Tensor, stream: int | None = None,
+                       flush: bool = True) -> int | None:
         """One update of the compact pool from ``grad`` (``flat.grad``). ``scalars`` are the
-        seven float32 values of the owner's update (lr, beta1, beta2, eps, weight decay, step_size, beta2_scale)."""
+        seven float32 values of the owner's update (lr, beta1, beta2, eps, weight decay, step_size, beta2_scale).
+
+        The update is encoded into ``stream`` and, unless ``flush``, nothing is committed; the
+        handle the owner created is returned for the next call of the step. The host barrier is the caller's, once per
+        step, and ``grad.zero_()`` is the caller's too, after the flush: the default ``stream=None, flush=True`` keeps the
+        base route (one buffer created, committed and waited here)."""
         self.prepare_optimizer()
         optimizer = self._optimizer
         native = optimizer.native
@@ -300,21 +310,14 @@ class NativeFFNAdapter:
         if fault == "F_stale" and self._previous_scalars is not None:
             values = self._previous_scalars  # test only: the setter keeps the scalars of the previous step
         self._previous_scalars = values
-        torch.mps.synchronize()  # the Torch queue is drained: the backward's writes to grad and the previous forward are done
+        # the barrier is the caller's, once per step (`hffn_metal_llm/optimizer.py`), not one per layer here.
         native.stage_optimizer_begin()
         native.set_update_scalars(values)
-        destinations = []
-        for name, count in zip(GRADIENT_VIEWS, self.counts):
-            view = native.stage_view(name)
-            if view.elements != count:
-                raise RuntimeError(f"native gradient view {name}: {view.elements} entries, expected {count}")
-            destinations.append((view.metal_buffer, view.byte_offset, view.elements))
-        if fault != "F_skip_blit":
-            optimizer.queue.copy_in(grad, destinations)
-        native.stage_update()
+        # The update reads flat.grad in place: no gradient view, no copy.
+        handle_g, offset_g, _, _ = bridge.buffer_info(grad)
+        stream = native.stage_update_bound(handle_g, offset_g, self.pool, stream, flush)
         bridge.increment_version(self.flat)
-        if fault != "F_keep_grad":
-            grad.zero_()
+        return stream
 
     def export_moments(self) -> tuple[torch.Tensor, torch.Tensor]:
         """The two moments in flat order (CPU float32), read from the host-accessible views of the optimizer context."""
@@ -366,8 +369,11 @@ class NativeFFNAdapter:
         if context is not None:
             context.release()
 
-    def backward(self, n: int, x: torch.Tensor, gy: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Steps 1 to 7 of the native backward, in that order."""
+    def backward(self, n: int, x: torch.Tensor, gy: torch.Tensor,
+                 z: torch.Tensor, act: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Steps 1 to 7 of the native backward, in that order. ``z`` and ``act`` are the Torch
+        forward's z and act of this layer-call, saved by ``NativeFFNFunction``; they replace the native forward recompute, which
+        no longer exists on a bound context (single route there)."""
         context = self.check_call(n, self.flat)
         if gy.device.type != "mps" or gy.dtype != torch.float32 or gy.shape != x.shape:
             raise ValueError(f"grad_y: expected MPS float32 of shape {tuple(x.shape)}")
@@ -376,6 +382,12 @@ class NativeFFNAdapter:
         fault = self.test_fault
         if fault is not None and fault not in TEST_FAULTS:
             raise ValueError(f"unknown test fault {fault!r}")
+        # The owner sees only the Metal buffer: the tensor extent and layout ([d_ff, N] feature-major, contiguous) are checked here.
+        hidden = self.counts[2]
+        if (z.device.type != "mps" or act.device.type != "mps" or z.dtype != torch.float32 or act.dtype != torch.float32
+                or tuple(z.shape) != (hidden, n) or tuple(act.shape) != (hidden, n)
+                or not z.is_contiguous() or not act.is_contiguous()):
+            raise ValueError(f"z / act: expected contiguous MPS float32 [{hidden}, {n}]")
         # Step 1: the outputs, before the barrier of step 3.
         if fault != "F9_alloc_after_barrier":
             if fault == "F5_alias_staging":  # test only: grad_x aliases the x staging tensor (caught by the F5 check)
@@ -387,7 +399,7 @@ class NativeFFNAdapter:
         context.x_stage.view(d, *lead).copy_(x.movedim(-1, 0))
         context.gy_stage.view(d, *lead).copy_(gy.movedim(-1, 0))
         # Step 3: the barrier; also drains the asynchronous HFFNMetalAdamW of the previous step. F1 replaces this
-        # reference by a no-op.
+        # reference by a no-op. It also orders the Torch forward that wrote z / act before the native read.
         torch.mps.synchronize()
         if fault == "F9_alloc_after_barrier":
             recycled = torch.empty(self.pool, device="mps", dtype=torch.float32)
@@ -403,28 +415,20 @@ class NativeFFNAdapter:
             raise AssertionError("grad_x or grad_flat aliases a bound buffer")
         native = context.native
         try:
-            # Step 4: native begin, forward recompute, backward (two blocking waits inside the owner).
+            # Step 4: native begin, then the saved backward writing the compact gradients straight into grad_flat
+            # (zero fill and backward in one command buffer; one blocking wait inside the owner). Nothing is left to blit or clear.
+            version = grad_flat._version
+            handle, offset, _, _ = bridge.buffer_info(grad_flat)
+            # no forward stage on the bound context; the backward reads the saved z / act in place. The tensors
+            # stay referenced by this frame until the synchronous call returns.
+            z_handle, z_offset, _, _ = bridge.buffer_info(z)
+            h_handle, h_offset, _, _ = bridge.buffer_info(act)
             native.stage_begin()
-            native.stage_forward(0)
-            native.stage_backward(0)
+            native.stage_backward_saved(0, handle, offset, self.pool, z_handle, z_offset, h_handle, h_offset)
             self.counters["native_calls"] += 1
             # Step 5: gx out of its staging tensor, back to [N, d] (torch queue).
             grad_x.copy_(context.gx_stage.view(d, *lead).movedim(0, -1))
-            # Step 6: the four compact gradient views into grad_flat, one blit on the adapter queue, blocking wait,
-            # then the version bump the native write bypasses.
-            sources = []
-            for name, count in zip(GRADIENT_VIEWS, self.counts):
-                view = native.stage_view(name)
-                if view.elements != count:
-                    raise RuntimeError(f"native gradient view {name}: {view.elements} entries, expected {count}")
-                sources.append((view.metal_buffer, view.byte_offset, view.elements))
-            version = grad_flat._version
-            if fault == "F2_clear_before_blit":
-                context.queue.copy(grad_flat, sources, True)
-                native.stage_clear_gradients()
-                context.queue.release()
-            else:
-                context.queue.copy(grad_flat, sources, False)
+            # Step 6: the version bump the native write bypasses.
             if fault != "F4_skip_version":
                 bridge.increment_version(grad_flat)
             if grad_flat._version == version:
@@ -432,9 +436,6 @@ class NativeFFNAdapter:
             if fault == "F10_scale":
                 grad_x.mul_(self.test_scale)
                 grad_flat.mul_(self.test_scale)
-            # Step 7: only after the blit wait, the host memset of the native gradient pool (context back to ready).
-            if fault not in ("F2_clear_before_blit", "F3_skip_clear"):
-                native.stage_clear_gradients()
         except BaseException:
             self._discard(n)
             raise
@@ -449,17 +450,19 @@ class NativeFFNFunction(torch.autograd.Function):
         shape = tuple(x.shape)
         n = int(x.numel() // shape[-1])
         adapter.check_call(n, flat)
-        y, _ = module.runtime_for_n(n).forward(x.reshape(-1, shape[-1]))
+        y, forward_context = module.runtime_for_n(n).forward(x.reshape(-1, shape[-1]))
         adapter.counters["forward_calls"] += 1
-        ctx.save_for_backward(x)
+        # z and act ([d_ff, N], written by this forward) live until the backward; their
+        # version counters guard an in-place change and autograd refuses a second backward once they are freed.
+        ctx.save_for_backward(x, forward_context.z, forward_context.act)
         ctx.key = (adapter, n)
         return y.reshape(shape)
 
     @staticmethod
     def backward(ctx, grad_y: torch.Tensor):
-        (x,) = ctx.saved_tensors
+        x, z, act = ctx.saved_tensors
         adapter, n = ctx.key
-        grad_x, grad_flat = adapter.backward(n, x, grad_y)
+        grad_x, grad_flat = adapter.backward(n, x, grad_y, z, act)
         return grad_x, grad_flat, None, None
 
 

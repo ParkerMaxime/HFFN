@@ -6,7 +6,7 @@ every source file of this leaf.
 
 The tree digest covers the kernel source (``common/kernels``, found as the first ancestor that has it), the files
 of ``common/pythia/hffn_pythia`` (found the same way, token ids included), and, in this leaf, ``hffn_pythia_x86/``,
-``checks/``, ``bench/``, ``tests/``, ``sources/``, ``tools/``, ``check.sh``, ``requirements.txt`` and
+``checks/``, ``tests/``, ``sources/``, ``tools/``, ``check.sh``, ``requirements.txt`` and
 ``pyproject.toml``. The documentation (README, RESULTS), LICENSE, build products, caches, runs and results are
 left out, so that filling the results into RESULTS.md does not change the digest. Standard library only.
 """
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KERNEL = "hffn_compact_g4_inference.cpp"
-FOLDERS = ("hffn_pythia_x86", "checks", "bench", "tests", "sources", "tools")
+FOLDERS = ("hffn_pythia_x86", "checks", "tests", "sources", "tools")
 FILES = ("check.sh", "requirements.txt", "pyproject.toml")
 SKIP = {"__pycache__", "build", "runs", "results", ".pytest_cache", ".venv"}
 

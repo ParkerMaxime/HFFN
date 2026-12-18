@@ -10,12 +10,22 @@ import threading
 import subprocess
 import sys
 
+_PREPARED={}  # cold, per process: the content-addressed directory of each generator command already run
+
 def prepare_sources(arguments):
     root=next(p for p in Path(__file__).resolve().parents if (p / "runtime" / "common" / "pythia" / "hffn_pythia").is_dir())
     launcher=root/"runtime/gpu/m1/ffn/training/run_native_train_step.py"
     command=[sys.executable,"-B",str(launcher),*map(str,arguments)]
     if "--hffn-prepare-only" not in command:command.append("--hffn-prepare-only")
-    return Path(subprocess.check_output(command,text=True).strip())
+    # The generator reads only its arguments and the files of the tree (no environment), and names its output by the
+    # sha256 of what it writes: the same command in one process prints the same directory. It is run again when one of
+    # the three files it writes is gone.
+    key=tuple(command)
+    directory=_PREPARED.get(key)
+    if directory is None or not all((directory/name).is_file() for name in ("up.metal","down.metal","dispatch.json")):
+        directory=Path(subprocess.check_output(command,text=True).strip())
+        _PREPARED[key]=directory
+    return directory
 
 class View(C.Structure):
     _fields_=[('metal_buffer',C.c_void_p),('data',C.c_void_p),('elements',C.c_uint64),
@@ -24,7 +34,7 @@ class View(C.Structure):
 class Context:
     def __init__(self, library: str | Path, bundle: str | Path, arguments=(), *, support=None, parameters=None):
         """`parameters=(metal_buffer, byte_offset, count)` creates an exact context whose compact parameter pool is the
-        caller's Metal buffer (borrowed handle, see `bind_flat_parameters`); it requires `support`."""
+        caller's Metal buffer (borrowed handle, see `hffn_train_create_exact_with_parameters`); it requires `support`."""
         if parameters is not None and support is None: raise ValueError('an external parameter pool requires an exact support')
         self._lock=threading.RLock()
         self._handle=None
@@ -33,13 +43,7 @@ class Context:
         l.hffn_train_create.argtypes=[C.c_int,C.POINTER(C.c_char_p),C.c_char_p]
         l.hffn_train_create.restype=C.c_void_p
         l.hffn_train_step.argtypes=[C.c_void_p];l.hffn_train_step.restype=C.c_int
-        for name in ('hffn_train_stage_begin','hffn_train_stage_update'):
-            fn=getattr(l,name);fn.argtypes=[C.c_void_p];fn.restype=C.c_int
-        for name in ('hffn_train_stage_forward','hffn_train_stage_backward'):
-            fn=getattr(l,name);fn.argtypes=[C.c_void_p,C.c_uint32];fn.restype=C.c_int
-        l.hffn_train_stage_clear_gradients.argtypes=[C.c_void_p];l.hffn_train_stage_clear_gradients.restype=C.c_int
-        l.hffn_train_stage_view.argtypes=[C.c_void_p,C.c_char_p,C.c_uint32,C.POINTER(View)]
-        l.hffn_train_stage_view.restype=C.c_int
+        l.hffn_train_stage_begin.argtypes=[C.c_void_p];l.hffn_train_stage_begin.restype=C.c_int
         l.hffn_train_view.argtypes=[C.c_void_p,C.c_char_p,C.c_uint32,C.POINTER(View)]
         l.hffn_train_view.restype=C.c_int
         l.hffn_train_reset.argtypes=[C.c_void_p,C.POINTER(C.c_float),C.c_uint64]
@@ -48,6 +52,22 @@ class Context:
         l.hffn_train_completed_updates.restype=C.c_uint32
         l.hffn_train_error.restype=C.c_char_p
         l.hffn_train_destroy.argtypes=[C.c_void_p];l.hffn_train_destroy.restype=None
+        # signatures set once here (cold), so that no call allocates; the installed (control) library has no such symbols.
+        if hasattr(l,'hffn_train_arm_bound_gradients'):
+            l.hffn_train_arm_bound_gradients.argtypes=[C.c_void_p];l.hffn_train_arm_bound_gradients.restype=C.c_int
+        # signatures set once here (cold), so that no call allocates; the installed (control) library has no such symbols.
+        if hasattr(l,'hffn_train_arm_bound_input'):
+            l.hffn_train_arm_bound_input.argtypes=[C.c_void_p];l.hffn_train_arm_bound_input.restype=C.c_int
+            # the stream mode of the update (external handle, created out-parameter, flush flag).
+            l.hffn_train_stage_update_bound.argtypes=[C.c_void_p,C.c_void_p,C.c_uint64,C.c_uint64,
+                                                      C.c_void_p,C.POINTER(C.c_void_p),C.c_int]
+            l.hffn_train_stage_update_bound.restype=C.c_int
+        # the symbol is mandatory (no guard; a library without it fails here).
+        # hffn_train_stage_backward_bound is removed with the cleaned owner: no kept path calls it (consumer grep of the three
+        # leaves — only the llm adapter did, it now uses stage_backward_saved).
+        l.hffn_train_stage_backward_saved.argtypes=[C.c_void_p,C.c_uint32,C.c_void_p,C.c_uint64,C.c_uint64,
+                                                    C.c_void_p,C.c_uint64,C.c_void_p,C.c_uint64]
+        l.hffn_train_stage_backward_saved.restype=C.c_int
         args=[str(a).encode() for a in arguments]
         argv=(C.c_char_p*len(args))(*args)
         if support is None:
@@ -82,32 +102,41 @@ class Context:
         with self._lock:
             self._check()
             if self._lib.hffn_train_stage_begin(self._handle): self._raise()
-    def stage_forward(self,slot):
+    def arm_bound_gradients(self):
+        """Cold, once (: see `hffn_train_arm_bound_gradients`."""
+        with self._lock:
+            self._check()
+            l=self._lib
+            if l.hffn_train_arm_bound_gradients(self._handle): self._raise()
+    def arm_bound_input(self):
+        """Cold, once (: see `hffn_train_arm_bound_input`."""
+        with self._lock:
+            self._check()
+            if self._lib.hffn_train_arm_bound_input(self._handle): self._raise()
+    def stage_update_bound(self,buffer,byte_offset,count,stream=None,flush=True):
+        """The compact AdamW update reading its gradient at `byte_offset` of the caller's Metal buffer (borrowed handle).
+
+        with `flush` false the update is encoded into `stream` (or into the buffer this call
+        creates) and nothing is committed; the returned handle is the one to pass to the next call of the step. With
+        `flush` true the owner commits and waits, as today, and the default `stream=None, flush=True` is the base route.
+        """
+        with self._lock:
+            self._check()
+            created=C.c_void_p(0)
+            if self._lib.hffn_train_stage_update_bound(self._handle,buffer,byte_offset,count,
+                                                       None if stream is None else C.c_void_p(stream),
+                                                       C.byref(created),1 if flush else 0): self._raise()
+            return created.value or stream
+    def stage_backward_saved(self,slot,buffer,byte_offset,count,z_buffer,z_offset,h_buffer,h_offset):
+        """the saved backward of a bound ("--bound-gradients") context, right after
+        `stage_begin` (no forward stage), reading z and h at their byte offsets of the caller's Metal buffers (borrowed handles; see
+        `hffn_train_stage_backward_saved`)."""
         with self._lock:
             self._check()
             if not isinstance(slot,int) or not 0<=slot<2**32: raise ValueError('invalid slot')
-            if self._lib.hffn_train_stage_forward(self._handle,slot): self._raise()
-    def stage_backward(self,slot):
-        with self._lock:
-            self._check()
-            if not isinstance(slot,int) or not 0<=slot<2**32: raise ValueError('invalid slot')
-            if self._lib.hffn_train_stage_backward(self._handle,slot): self._raise()
-    def stage_update(self):
-        with self._lock:
-            self._check()
-            if self._lib.hffn_train_stage_update(self._handle): self._raise()
-            return self.completed_updates
-    def stage_clear_gradients(self):
-        with self._lock:
-            self._check()
-            if self._lib.hffn_train_stage_clear_gradients(self._handle): self._raise()
-    def stage_view(self,name,slot=0):
-        with self._lock:
-            self._check()
-            if not isinstance(slot,int) or not 0<=slot<2**32: raise ValueError('invalid slot')
-            result=View()
-            if self._lib.hffn_train_stage_view(self._handle,str(name).encode(),slot,C.byref(result)): self._raise()
-            return result
+            l=self._lib
+            if l.hffn_train_stage_backward_saved(self._handle,slot,buffer,byte_offset,count,z_buffer,z_offset,h_buffer,h_offset):
+                self._raise()
     @property
     def completed_updates(self):
         with self._lock:
@@ -140,9 +169,38 @@ class Context:
         with self._lock:
             self._check()
             if self._lib.hffn_train_reset(self._handle,values,len(values)): self._raise()
+    def native_allocation(self):
+        """(live_bytes, high_water_bytes) of the Metal buffers this context created itself (owner accounting; caller-bound buffers
+        and framework tensors are not counted)."""
+        with self._lock:
+            self._check()
+            l=self._lib
+            if not hasattr(l.hffn_train_native_allocation,"_set"):
+                l.hffn_train_native_allocation.argtypes=[C.c_void_p,C.POINTER(C.c_uint64)];l.hffn_train_native_allocation.restype=C.c_int
+                l.hffn_train_native_allocation._set=True
+            out=(C.c_uint64*2)()
+            if l.hffn_train_native_allocation(self._handle,out): self._raise()
+            return int(out[0]),int(out[1])
+    def test_ledger_snapshot(self):
+        """TEST ONLY: opaque caller-owned snapshot of the ledger (pointer); read it with `test_ledger_live`, free it with `test_ledger_free`."""
+        with self._lock:
+            self._check()
+            l=self._lib;l.hffn_train_test_ledger_snapshot.argtypes=[C.c_void_p];l.hffn_train_test_ledger_snapshot.restype=C.c_void_p
+            snapshot=l.hffn_train_test_ledger_snapshot(self._handle)
+            if not snapshot: raise RuntimeError('ledger snapshot failed')
+            return snapshot
+    def test_ledger_live(self,snapshot):
+        if not snapshot: raise ValueError('null ledger snapshot')
+        l=self._lib;l.hffn_train_test_ledger_live.argtypes=[C.c_void_p,C.POINTER(C.c_uint64)];l.hffn_train_test_ledger_live.restype=C.c_int
+        out=C.c_uint64()
+        if l.hffn_train_test_ledger_live(snapshot,C.byref(out)): raise RuntimeError('null ledger snapshot')
+        return int(out.value)
+    def test_ledger_free(self,snapshot):
+        if not snapshot: raise ValueError('null ledger snapshot')
+        l=self._lib;l.hffn_train_test_ledger_free.argtypes=[C.c_void_p];l.hffn_train_test_ledger_free.restype=None
+        l.hffn_train_test_ledger_free(snapshot)
     def stage_optimizer_begin(self):
-        """Optimizer-only step: `stage_begin` with no micro-batch; the caller then writes the four compact gradients through
-        `stage_view("g_up" ...)` and calls `stage_update` (see `hffn_train_stage_optimizer_begin`)."""
+        """Optimizer-only step: `stage_begin` with no micro-batch; the owner entry is `hffn_train_stage_optimizer_begin`."""
         with self._lock:
             self._check()
             l=self._lib
@@ -181,15 +239,6 @@ class Context:
             l=self._lib
             l.hffn_train_enable_caller_managed_step.argtypes=[C.c_void_p];l.hffn_train_enable_caller_managed_step.restype=C.c_int
             if l.hffn_train_enable_caller_managed_step(self._handle): self._raise()
-    def bind_flat_parameters(self,metal_buffer,byte_offset,count):
-        """Cold binding of a caller-owned compact parameter pool (a Private MTLBuffer, e.g. an MPS tensor view) to a fresh
-        context. The caller keeps its tensor and synchronises the producer and consumer queues; no upload, no copy."""
-        with self._lock:
-            self._check()
-            l=self._lib
-            l.hffn_train_bind_flat_parameters.argtypes=[C.c_void_p,C.c_void_p,C.c_uint64,C.c_uint64]
-            l.hffn_train_bind_flat_parameters.restype=C.c_int
-            if l.hffn_train_bind_flat_parameters(self._handle,metal_buffer,byte_offset,count): self._raise()
     def bind_activations(self,x=None,gy=None,gx=None):
         """Cold, once per kind: `x` / `gy` are lists of `(metal_buffer, byte_offset)`, one per accumulation slot, `gx` is one
         `(metal_buffer, byte_offset)`; None keeps that kind native. The caller keeps the buffers alive and synchronises its

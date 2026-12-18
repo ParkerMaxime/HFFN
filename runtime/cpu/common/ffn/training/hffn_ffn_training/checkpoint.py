@@ -12,8 +12,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import torch
+from hffn_pythia.compact_format import balanced_group_offsets, reverse_route
 
-from .layer import GROUPS, Layer, _reverse, balanced_groups
+from .layer import GROUPS, Layer
 
 FORMAT = 'hffn_ffn_training_checkpoint_v1'
 MAX_DIMENSION = 32767
@@ -92,11 +93,11 @@ def _layer(raw, d_model, d_ff, groups, name):
     up_idx = _owned(raw['up_idx'], torch.int16)
     down_idx = _owned(raw['down_idx'], torch.int16)
     if groups is None:
-        groups = balanced_groups(up_offsets.diff().long() + down_offsets.diff().long())
+        groups = balanced_group_offsets(up_offsets.diff().long() + down_offsets.diff().long())
     else:
         groups = _owned(groups, torch.int32)
-    down = _reverse(down_offsets, down_idx, d_ff, d_model)
-    up = _reverse(up_offsets, up_idx, d_ff, d_model)
+    down = reverse_route(down_offsets, down_idx, d_ff, d_model)
+    up = reverse_route(up_offsets, up_idx, d_ff, d_model)
     return Layer(name, d_model, d_ff, groups, up_offsets, up_idx,
                  _owned(raw['up_val'], torch.float32), _owned(raw['b_up'], torch.float32),
                  down_offsets, down_idx, _owned(raw['down_val'], torch.float32),

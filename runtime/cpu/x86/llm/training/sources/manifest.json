@@ -27,7 +27,7 @@
     },
     {
       "path": "../../../../common/pythia/hffn_pythia/compact_format.py",
-      "sha256": "29f3f474274a2484810e7ab7ccf1526c898d3ba0e10a4838a50c1fd5ad1d98cd",
+      "sha256": "e6fe0a013cbc866ed91f72c873fe8e39b088f69b154e372a4e5f0ae33a548cc7",
       "role": "the compact layer, its validation and its reverse routes, shared by the Pythia leaves"
     },
     {
@@ -47,7 +47,7 @@
     },
     {
       "path": "hffn_training_runtime/forward_entry.py",
-      "sha256": "5ee84f6c4a6ad0c794b57371c498ffbd1291be3d261295a7f9c8023d68ab407e",
+      "sha256": "c11fb047ec584b3fc3c9d323cde3068457dcff944b1f7f5849c5f8e17befc5f8",
       "role": "entry of the forward of this leaf: the sibling inference kernel"
     },
     {
@@ -67,12 +67,12 @@
     },
     {
       "path": "../../../common/recipe/compact_extension.py",
-      "sha256": "8aeacc49f9cd1b196ef69db1bef9f7d010ebd249d5f26c44c126dcfb3c545b08",
+      "sha256": "71d17d2bc2201f2b8603cdc1370287f011573d127d8c0fd427d9105170dfda51",
       "role": "build recipe shared by the CPU leaves, loaded by path from the tree root by the facade of each leaf"
     },
     {
       "path": "hffn_training_runtime/build_entry.py",
-      "sha256": "88b23b0f35f9dcb3daad928b41410e78c955669cb93a3d795b5c47c5d0dcc552",
+      "sha256": "b04504e419e71590e9b2b411c223c15b9f698fe62a4ecaecf041effd711ac7a2",
       "role": "build constants of this leaf (name, flags, link arguments)"
     },
     {
@@ -82,7 +82,7 @@
     },
     {
       "path": "../../common/hffn_x86_common/inference.py",
-      "sha256": "83eecb070f39b3978e0ea7661720208ec9ea5c144a4e8ad7c506b460327463ba",
+      "sha256": "797173a78ee6fda162cc518bde859b87d552f830b37f9f050fd3c1a94cf8251c",
       "role": "x86 inference binding, with the isolated N = 1 sidecar and the ordinary inference library"
     },
     {

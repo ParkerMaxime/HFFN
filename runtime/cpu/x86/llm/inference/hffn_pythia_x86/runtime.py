@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import torch
 
 from . import build
+from hffn_index_bounds.index_bounds import check_hidden_major
 from hffn_pythia.export import hidden_of_slot
 
 MAX_DEFAULT_THREADS = 8
@@ -53,6 +54,8 @@ class HFFNLayer:
 
     @classmethod
     def from_export(cls, layer: dict) -> "HFFNLayer":
+        check_hidden_major(layer["d_model"], layer["d_ff"], *(layer[key].numpy() for key in ("up_row_offsets", "up_idx", "up_val", "down_row_offsets", "down_idx", "down_val")),
+                           down_widened=True)  # before any narrowing below (card F01)
         output = layer["down_idx"].long()
         order = torch.argsort(output, stable=True)
         out_offsets = torch.zeros(layer["d_model"] + 1, dtype=torch.int32)

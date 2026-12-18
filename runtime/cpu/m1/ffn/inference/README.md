@@ -22,6 +22,7 @@ Results: [RESULTS.md](RESULTS.md) (one isolated FFN per cell, N = 1, 8, 64 and 5
 ## Contents
 
 ```
+check.sh, check_exports.py             the every-export parity check of the {y, z, h} entry (see Verification)
 dense_control.py                        the dense iso-support control: the dense student FFN and the masked-dense payload with its
                                         forward (a control for timing, never an HFFN path)
 hffn_inference_runtime/
@@ -49,9 +50,28 @@ recipe: install nothing that provides Ninja when reproducing a figure.
 
 ## Verification
 
-This leaf has no `check.sh` of its own: the parity checks (per layer, bit determinism of the fixed groups; end to end, token
-identity against the dense float32 arm or the float64 oracle, with a negative control) run through the consumer leaf,
-`../../llm/inference/compact/check.sh`, and through the M1 CPU training leaves, which call the same runtime. Nothing is timed.
+`check.sh` runs the every-export parity check of the entry the M1 CPU training leaves call, without timing: the `{y, z, h}`
+entry `hffn_inference_runtime.dual_entry.InferenceKernel.forward_dual_slots_nt` of the compact G4 kernel on the 19 homogeneous
+exports of `$HFFN_ASSETS/homogeneous/models`, at `N` = 1, 4, 8, 128 and 130 (the dual entry at every `N` but 8, where the route of
+the leaf sends `{y, z, h}` to the stores entry), one process per export. Gate: the largest absolute gap of `y` to a float64
+evaluation of the same equation (exact GELU) over the largest absolute value of that reference, `gap_rel <= 1e-4`. Recorded and not
+bounded: the relative L2 gap, the distance of the dense float32 control to the same reference, bitwise equality of two calls, the
+route the kernel's own counters show. Before any row the compact arrays must reconstruct the masked dense weights of the export.
+A positive control per export (the up values of the hidden neuron of largest contribution scaled by 1.5) must exceed the bound.
+The extension is built first by `check_exports.py build` (the shared recipe, into `build/`); the check itself compiles nothing and
+requires the loaded library to be the built one. The run folder `runs/<mode>_<time>_<pid>/` holds `provenance.json` (sha256 of
+`check_exports.py`, `check.sh` and every source the check executes, their tree digest, the library's tag and sha256),
+`raw.jsonl`, `exports/`, `manifest.json` and `EXIT`; it is ignored by the `.gitignore` of the tree.
+
+```text
+HFFN_ASSETS=<assets> HFFN_PYTHON=<interpreter> bash check.sh          # the 19 exports, 95 rows, 19 controls (about one minute plus the build)
+HFFN_ASSETS=<assets> HFFN_PYTHON=<interpreter> bash check.sh smoke    # 128_512, 1024_4096, 512_2048_d010 at N = 1, 4, 8, 130, with the control
+```
+
+It exits 0 only when every export ran, every row is within the bound, every control was detected and the planned rows and
+controls are all there. It checks the `{y, z, h}` entry only: the `y`-only routes of the leaf (decode, fused) are exercised by the
+parity checks of its consumer leaf, `../../llm/inference/compact/check.sh`, and the M1 CPU training leaves, which call the same
+runtime. Nothing is timed.
 
 ## HFFN execution
 

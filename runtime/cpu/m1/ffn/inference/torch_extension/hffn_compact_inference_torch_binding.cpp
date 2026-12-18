@@ -2,7 +2,6 @@
 #include <cstdint>
 
 extern "C" void hffn_compact_g4_forward_nt_f32(const float*, const int32_t*, const float*, const int32_t*, const int16_t*, const float*, const int32_t*, const int16_t*, const float*, const float*, int, int, int, float*, float*, float*, float*, float*, float*, int64_t*);
-extern "C" void hffn_compact_g4_forward_decode_nt_f32(const float*, const int32_t*, const float*, const int32_t*, const int16_t*, const float*, const int32_t*, const int16_t*, const float*, const float*, int, int, float*, float*, float*, int64_t*);
 extern "C" void hffn_compact_g4_forward_decode_nt_groups_f32(const float*, const int32_t*, const float*, const int32_t*, const int16_t*, const float*, const int32_t*, const int16_t*, const float*, const float*, int, int, float*, float*, float*, float*, int64_t*);
 extern "C" void hffn_compact_g4_forward_dual_nt_f32(const float*, const int32_t*, const float*, const int32_t*, const int16_t*, const float*, const float*, const float*, const int32_t*, const int32_t*, const int16_t*, const int32_t*, int, int, int, float*, float*, float*, float*, float*, int64_t*);
 
@@ -17,14 +16,6 @@ void forward_nt(torch::Tensor x, torch::Tensor groups, torch::Tensor bup, torch:
   check(timing, torch::kInt64, "timing");
   TORCH_CHECK(groups.numel() == 5 && uoff.numel() == z.size(0) + 1 && doff.numel() == z.size(0) + 1 && x.dim() == 2 && y.sizes() == x.sizes() && x.size(1) == bdown.numel() && timing.numel() == 3, "invalid compact inference forward shapes");
   hffn_compact_g4_forward_nt_f32(x.data_ptr<float>(), groups.data_ptr<int32_t>(), bup.data_ptr<float>(), uoff.data_ptr<int32_t>(), uidx.data_ptr<int16_t>(), up.data_ptr<float>(), doff.data_ptr<int32_t>(), didx.data_ptr<int16_t>(), down.data_ptr<float>(), bdown.data_ptr<float>(), static_cast<int>(x.size(0)), static_cast<int>(x.size(1)), static_cast<int>(z.size(0)), xt.data_ptr<float>(), y.data_ptr<float>(), yt.data_ptr<float>(), z.data_ptr<float>(), act.data_ptr<float>(), local.data_ptr<float>(), timing.data_ptr<int64_t>());
-}
-void forward_decode_nt(torch::Tensor x, torch::Tensor groups, torch::Tensor bup, torch::Tensor uoff, torch::Tensor uidx, torch::Tensor up, torch::Tensor doff, torch::Tensor didx, torch::Tensor down, torch::Tensor bdown, torch::Tensor y, torch::Tensor z, torch::Tensor act, torch::Tensor timing) {
-  for (auto tensor : {&x, &bup, &up, &down, &bdown, &y, &z, &act}) check(*tensor, torch::kFloat32, "decode float");
-  for (auto tensor : {&groups, &uoff, &doff}) check(*tensor, torch::kInt32, "decode offset");
-  for (auto tensor : {&uidx, &didx}) check(*tensor, torch::kInt16, "decode index");
-  check(timing, torch::kInt64, "decode timing");
-  TORCH_CHECK(x.dim() == 2 && x.size(0) == 1 && y.sizes() == x.sizes() && groups.numel() == 5 && uoff.numel() == z.numel() + 1 && doff.numel() == z.numel() + 1 && timing.numel() == 3, "invalid compact inference decode shapes");
-  hffn_compact_g4_forward_decode_nt_f32(x.data_ptr<float>(), groups.data_ptr<int32_t>(), bup.data_ptr<float>(), uoff.data_ptr<int32_t>(), uidx.data_ptr<int16_t>(), up.data_ptr<float>(), doff.data_ptr<int32_t>(), didx.data_ptr<int16_t>(), down.data_ptr<float>(), bdown.data_ptr<float>(), static_cast<int>(x.size(1)), static_cast<int>(z.numel()), y.data_ptr<float>(), z.data_ptr<float>(), act.data_ptr<float>(), timing.data_ptr<int64_t>());
 }
 // Same arguments as forward_decode_nt, plus `local` (the [4, H, 1] y_local of the (layer, 1) workspace) before `timing`.
 void forward_decode_nt_groups(torch::Tensor x, torch::Tensor groups, torch::Tensor bup, torch::Tensor uoff, torch::Tensor uidx, torch::Tensor up, torch::Tensor doff, torch::Tensor didx, torch::Tensor down, torch::Tensor bdown, torch::Tensor y, torch::Tensor z, torch::Tensor act, torch::Tensor local, torch::Tensor timing) {
@@ -46,4 +37,4 @@ void forward_dual_nt(torch::Tensor x, torch::Tensor groups, torch::Tensor bup, t
 }
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) { module.def("forward_nt", &forward_nt); module.def("forward_decode_nt", &forward_decode_nt); module.def("forward_decode_nt_groups", &forward_decode_nt_groups);module.def("forward_dual_nt", &forward_dual_nt); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) { module.def("forward_nt", &forward_nt);  module.def("forward_decode_nt_groups", &forward_decode_nt_groups);module.def("forward_dual_nt", &forward_dual_nt); }

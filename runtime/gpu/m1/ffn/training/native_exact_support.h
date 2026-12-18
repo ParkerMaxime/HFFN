@@ -18,13 +18,16 @@ struct NativeExactSupport {
     degree=1;
     auto check=[&](const auto &offsets,const auto &index,const auto &values,uint32_t bound){
       if(offsets.front()!=0 || offsets.back()!=index.size())throw std::invalid_argument("support endpoint");
+      std::vector<uint32_t> mark(bound,0u);uint32_t stamp=0;
       for(uint32_t r=0;r<hidden;++r){
         if(offsets[r]>offsets[r+1] || offsets[r+1]>index.size())throw std::invalid_argument("support offsets");
         degree=std::max(degree,offsets[r+1]-offsets[r]);
-        std::set<uint32_t> seen;
-        for(uint32_t p=offsets[r];p<offsets[r+1];++p)
-          if(index[p]>=bound || !std::isfinite(values[p]) || !seen.insert(index[p]).second)
+        ++stamp;
+        for(uint32_t p=offsets[r];p<offsets[r+1];++p){
+          if(index[p]>=bound || !std::isfinite(values[p]) || mark[index[p]]==stamp)
             throw std::invalid_argument("support index/duplicate/nonfinite");
+          mark[index[p]]=stamp;
+        }
       }
     };
     check(up_offsets,up_idx,up_val,input);check(down_offsets,down_idx,down_val,output);

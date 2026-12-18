@@ -4,19 +4,6 @@ import json
 
 _CORE=Path(__file__).with_suffix('.metal').read_text()
 
-def torch_source():
-    return _CORE+'''
-kernel void adamw_compact(
-    device float* param, device float* grad,
-    device float* moment1, device float* moment2,
-    constant float& lr, constant float& beta1, constant float& beta2,
-    constant float& eps, constant float& weight_decay,
-    constant float& step_size, constant float& beta2_scale,
-    uint gid [[thread_position_in_grid]]) {
-  hffn_adamw_slot<true,true>(param[gid],grad[gid],moment1[gid],moment2[gid],
-      lr,beta1,beta2,eps,weight_decay,step_size,beta2_scale);
-}
-'''
 
 def native_source():
     return _CORE+'''

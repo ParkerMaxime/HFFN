@@ -104,15 +104,11 @@ inline void hidden_group_slot_inner_fixed(const HiddenJob& job, int group) {
             const float weight = job.up_val[slot];
             const float* input = job.x + static_cast<size_t>(job.up_idx[slot]) * kBatch;
             for (int tile_start = 0; tile_start < kBatch; tile_start += kTile) {
-#if HFFN_HAS_NEON
                 for (int token = 0; token < kTile; token += 4) {
                     float32x4_t value = vld1q_f32(accumulated + tile_start + token);
                     value = vmlaq_n_f32(value, vld1q_f32(input + tile_start + token), weight);
                     vst1q_f32(accumulated + tile_start + token, value);
                 }
-#else
-                for (int token = 0; token < kTile; ++token) accumulated[tile_start + token] += weight * input[tile_start + token];
-#endif
             }
         }
         float* z = job.z + static_cast<size_t>(hidden) * kBatch;
@@ -125,15 +121,11 @@ inline void hidden_group_slot_inner_fixed(const HiddenJob& job, int group) {
             const float weight = job.down_val[slot];
             const float* source = job.materialize_activation ? active : accumulated;
             for (int tile_start = 0; tile_start < kBatch; tile_start += kTile) {
-#if HFFN_HAS_NEON
                 for (int token = 0; token < kTile; token += 4) {
                     float32x4_t value = vld1q_f32(output + tile_start + token);
                     value = vmlaq_n_f32(value, vld1q_f32(source + tile_start + token), weight);
                     vst1q_f32(output + tile_start + token, value);
                 }
-#else
-                for (int token = 0; token < kTile; ++token) output[tile_start + token] += source[tile_start + token] * weight;
-#endif
             }
         }
     }
@@ -158,15 +150,11 @@ inline void slot_inner_tile_neuron(const HiddenJob& job, int group, int hidden, 
             const float weight = job.up_val[slot];
             const float* input = job.x + static_cast<size_t>(job.up_idx[slot]) * stride + first;
             for (int tile_start = 0; tile_start < kTileWidth; tile_start += kTile) {
-#if HFFN_HAS_NEON
                 for (int token = 0; token < kTile; token += 4) {
                     float32x4_t value = vld1q_f32(accumulated + tile_start + token);
                     value = vmlaq_n_f32(value, vld1q_f32(input + tile_start + token), weight);
                     vst1q_f32(accumulated + tile_start + token, value);
                 }
-#else
-                for (int token = 0; token < kTile; ++token) accumulated[tile_start + token] += weight * input[tile_start + token];
-#endif
             }
         }
         float* z = job.z + static_cast<size_t>(hidden) * stride + first;
@@ -179,15 +167,11 @@ inline void slot_inner_tile_neuron(const HiddenJob& job, int group, int hidden, 
             const float weight = job.down_val[slot];
             const float* source = job.materialize_activation ? active : accumulated;
             for (int tile_start = 0; tile_start < kTileWidth; tile_start += kTile) {
-#if HFFN_HAS_NEON
                 for (int token = 0; token < kTile; token += 4) {
                     float32x4_t value = vld1q_f32(output + tile_start + token);
                     value = vmlaq_n_f32(value, vld1q_f32(source + tile_start + token), weight);
                     vst1q_f32(output + tile_start + token, value);
                 }
-#else
-                for (int token = 0; token < kTile; ++token) output[tile_start + token] += source[tile_start + token] * weight;
-#endif
             }
         }
     }
@@ -373,11 +357,7 @@ inline void hidden_group_token_tiles(const HiddenJob& job, int group) {
     for (; hidden + kInterleave <= last; hidden += kInterleave) {
         for (int member = 0; member < kInterleave; ++member) {
             for (int first = job.begin; first < full_end; first += kTokenTile) {
-#if HFFN_HAS_NEON
                 tile_registers_neuron<kTokenTile, 64>(job, group, hidden + member, first);
-#else
-                slot_inner_tile_neuron<kTokenTile, 16>(job, group, hidden + member, first);
-#endif
             }
         }
         if (!has_tail) continue;
@@ -386,11 +366,7 @@ inline void hidden_group_token_tiles(const HiddenJob& job, int group) {
     }
     for (; hidden < last; ++hidden) {
         for (int first = job.begin; first < full_end; first += kTokenTile) {
-#if HFFN_HAS_NEON
             tile_registers_neuron<kTokenTile, 64>(job, group, hidden, first);
-#else
-            slot_inner_tile_neuron<kTokenTile, 16>(job, group, hidden, first);
-#endif
         }
         if (!has_tail) continue;
         generic_up_block<1>(tail, hidden);
@@ -402,27 +378,16 @@ inline void hidden_group(const HiddenJob& job, int group) {
     // checked first, so that the fixed paths of n = 192 .. 1536 below stay unreached,
     // as they were when run_hidden split such blocks into 128-token tiles.
     if (job.end - job.begin > tile_for(job.n)) { hidden_group_token_tiles(job, group); return; }
-#if HFFN_HAS_NEON
     if (job.begin == 0 && job.end == 8 && job.n == 8) { hidden_group_registers<8>(job, group); return; }
     if (job.begin == 0 && job.end == 32 && job.n == 32) { hidden_group_registers<32>(job, group); return; }
     if (job.begin == 0 && job.end == 64 && job.n == 64) { hidden_group_registers<64>(job, group); return; }
     if (job.begin == 0 && job.end == 96 && job.n == 96) { hidden_group_registers<96>(job, group); return; }
-#else
-    if (job.begin == 0 && job.end == 8 && job.n == 8) { hidden_group_fixed<8, 8>(job, group); return; }
-    if (job.begin == 0 && job.end == 32 && job.n == 32) { hidden_group_slot_inner_fixed<32, 32>(job, group); return; }
-    if (job.begin == 0 && job.end == 64 && job.n == 64) { hidden_group_slot_inner_fixed<64, 32>(job, group); return; }
-    if (job.begin == 0 && job.end == 96 && job.n == 96) { hidden_group_slot_inner_fixed<96, 16>(job, group); return; }
-#endif
     if (job.begin == 0 && job.end == 192 && job.n == 192) { hidden_group_slot_inner_fixed<192, 16>(job, group); return; }
     if (job.begin == 0 && job.end == 256 && job.n == 256) { hidden_group_slot_inner_fixed<256, 16>(job, group); return; }
     if (job.begin == 0 && job.end == 384 && job.n == 384) { hidden_group_slot_inner_fixed<384, 16>(job, group); return; }
     if (job.begin == 0 && job.end == 768 && job.n == 768) { hidden_group_slot_inner_fixed<768, 16>(job, group); return; }
     if (job.begin == 0 && job.end == 1536 && job.n == 1536) { hidden_group_slot_inner_fixed<1536, 16>(job, group); return; }
-#if HFFN_HAS_NEON
     if (job.end - job.begin == 128) { hidden_group_tile_registers<128, 64>(job, group); return; }
-#else
-    if (job.end - job.begin == 128) { hidden_group_slot_inner_tile<128, 16>(job, group); return; }
-#endif
     const int last = job.groups[group + 1];
     int hidden = job.groups[group];
     for (; hidden + kInterleave <= last; hidden += kInterleave) {
@@ -452,23 +417,15 @@ template <int kBatch>
 inline void output_group_neon_fixed(const OutputJob& job, int group) {
     for (int output = job.groups[group]; output < job.groups[group + 1]; ++output) {
         float* destination = job.y_t + static_cast<size_t>(output) * kBatch;
-#if HFFN_HAS_NEON
         for (int token = 0; token < kBatch; token += 4) vst1q_f32(destination + token, vdupq_n_f32(job.b_down[output]));
-#else
-        for (int token = 0; token < kBatch; ++token) destination[token] = job.b_down[output];
-#endif
         for (int slot_index = job.offsets[output]; slot_index < job.offsets[output + 1]; ++slot_index) {
             const float* active = job.activation + static_cast<size_t>(job.hidden[slot_index]) * kBatch;
             const float weight = job.down_val[job.slots[slot_index]];
-#if HFFN_HAS_NEON
             for (int token = 0; token < kBatch; token += 4) {
                 float32x4_t value = vld1q_f32(destination + token);
                 value = vmlaq_n_f32(value, vld1q_f32(active + token), weight);
                 vst1q_f32(destination + token, value);
             }
-#else
-            for (int token = 0; token < kBatch; ++token) destination[token] += active[token] * weight;
-#endif
         }
     }
 }
@@ -501,7 +458,6 @@ inline void output_row_registers(const OutputJob& job, int output, int first) {
 
 inline void output_group(const OutputJob& job, int group) {
     if (job.n == 8) { output_group_fixed<8>(job, group); return; }
-#if HFFN_HAS_NEON
     if (job.n == 32 || job.n == 96) {
         for (int output = job.groups[group]; output < job.groups[group + 1]; ++output) {
             if (job.n == 32) output_row_registers<32>(job, output, 0); else output_row_registers<96>(job, output, 0);
@@ -509,11 +465,6 @@ inline void output_group(const OutputJob& job, int group) {
         return;
     }
     const int tiled = job.n >= 64 ? job.n / 64 * 64 : 0;
-#else
-    if (job.n == 32) { output_group_fixed<32>(job, group); return; }
-    if (job.n == 64) { output_group_neon_fixed<64>(job, group); return; }
-    const int tiled = 0;
-#endif
     for (int output = job.groups[group]; output < job.groups[group + 1]; ++output) {
 #if HFFN_HAS_NEON
         for (int first = 0; first < tiled; first += 64) output_row_registers<64>(job, output, first);
@@ -586,21 +537,6 @@ inline void reduce_hidden_owned(const float* b_down, const float* y_local, float
     if (n == 64) { reduce_hidden_owned_fixed<64>(b_down, y_local, y_t, h); return; }
     for (int output = 0; output < h; ++output) for (int token = 0; token < n; ++token) { float value = b_down[output]; for (int group = 0; group < kGroups; ++group) value += y_local[(static_cast<size_t>(group) * h + output) * n + token]; y_t[static_cast<size_t>(output) * n + token] = value; }
 }
-}
-
-// Strict decode specialization.  With one token the baseline policy already
-// runs groups sequentially; write the final output directly instead of paying
-// for [4,H,1] zeroing/reduction and two layout transposes.
-extern "C" void hffn_compact_g4_forward_decode_nt_f32(const float* x, const int32_t* groups, const float* b_up, const int32_t* up_offsets, const int16_t* up_idx, const float* up_val, const int32_t* down_offsets, const int16_t* down_idx, const float* down_val, const float* b_down, int h, int f, float* y, float* z, float* activation, int64_t* timing) {
-    validate(groups, 1, h, f); const int64_t begin = now_ns();
-    for (int output = 0; output < h; ++output) y[output] = b_down[output];
-    for (int group = 0; group < kGroups; ++group) for (int hidden = groups[group]; hidden < groups[group + 1]; ++hidden) {
-        float value = b_up[hidden];
-        for (int slot = up_offsets[hidden]; slot < up_offsets[hidden + 1]; ++slot) value += up_val[slot] * x[up_idx[slot]];
-        z[hidden] = value; const float active = gelu_none_scalar(value); activation[hidden] = active;
-        for (int slot = down_offsets[hidden]; slot < down_offsets[hidden + 1]; ++slot) y[down_idx[slot]] += active * down_val[slot];
-    }
-    const int64_t end = now_ns(); timing[0] = 0; timing[1] = end - begin; timing[2] = 0;
 }
 
 // One-token decode on the G4 pool.  The four hidden groups run on the pool, each into its own

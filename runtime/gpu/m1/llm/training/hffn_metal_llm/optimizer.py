@@ -20,6 +20,13 @@ def _f32(value: float) -> float:
     return float(numpy.float32(value))
 
 
+# the step's three test faults, set on an optimizer's `step_fault` by the gates and by nothing
+# else. `F_no_flush` leaves the step's one command buffer uncommitted; `F_no_head_barrier` drops the step's head
+# `torch.mps.synchronize()`; `F_zero_before_flush` zeroes each layer's gradient right after its own encode, before the
+# commit, so the update reads zeros.
+STEP_FAULTS = frozenset({"F_no_flush", "F_no_head_barrier", "F_zero_before_flush"})
+
+
 class HFFNMetalAdamW:
     def __init__(
         self,
@@ -49,6 +56,7 @@ class HFFNMetalAdamW:
             weight_decay=self.weight_decay,
         )
         self.steps = [0 for _ in modules]
+        self.step_fault: str | None = None  # test switch: None on every production path
         for module in modules:
             module.adapter.prepare_optimizer()
 
@@ -69,7 +77,16 @@ class HFFNMetalAdamW:
                 module.flat.grad.zero_()
 
     def step(self) -> None:
+        fault = self.step_fault
+        if fault is not None and fault not in STEP_FAULTS:
+            raise ValueError(f"unknown step fault {fault!r}")
         self.base.step()
+        # the step's ONE host barrier, after `base.step()` and before the encodes, so that Torch's
+        # writes to every `flat.grad` have landed before the owner's queue reads them. It was one per layer, inside
+        # `optimizer_step`. `F_no_head_barrier` (section 4) drops it, and is a test switch.
+        if fault != "F_no_head_barrier":
+            torch.mps.synchronize()
+        active = []
         for index, module in enumerate(self.modules):
             grad = module.flat.grad
             if grad is None:
@@ -80,7 +97,19 @@ class HFFNMetalAdamW:
             beta2_scale = math.sqrt(1.0 - self.beta2 ** step)
             scalars = tuple(_f32(v) for v in (self.lr, self.beta1, self.beta2, self.eps, self.weight_decay,
                                               step_size, beta2_scale))
-            module.adapter.optimizer_step(scalars, grad)
+            active.append((module, scalars, grad))
+        # One submission for the step: the first encode creates the command buffer and returns its handle, the following
+        # ones append to it, the last commits and waits. `grad.zero_()` stays, after the flush, so it cannot race the
+        # update that reads the gradient (the kernel also zeroes the gradient it consumes).
+        stream = None
+        for position, (module, scalars, grad) in enumerate(active):
+            last = position == len(active) - 1
+            stream = module.adapter.optimizer_step(scalars, grad, stream, last and fault != "F_no_flush")
+            if fault == "F_zero_before_flush":
+                grad.zero_()  # test only: before the step's one commit, so the update reads zeros
+        if fault != "F_zero_before_flush":
+            for module, _scalars, grad in active:
+                grad.zero_()
 
     def set_lr(self, lr: float) -> None:
         """Update both the PyTorch and compact-native learning rates."""

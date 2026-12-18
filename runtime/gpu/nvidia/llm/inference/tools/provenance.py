@@ -6,8 +6,8 @@ and every source file of this leaf.
 
 The tree digest covers the files of ``common/pythia/hffn_pythia`` (token ids included) and of
 ``common/kernels/hffn_cuda`` (the CUDA kernels and the runtime), each found as the first ancestor folder that has it,
-and, in this leaf, ``hffn_pythia_cuda/``, ``checks/``, ``bench/``, ``sources/``, ``tools/``, ``check.sh``,
-``launch.sh`` and ``requirements.txt``. The documentation (README, RESULTS), LICENSE, caches, runs and results are
+and, in this leaf, ``hffn_pythia_cuda/``, ``checks/``, ``sources/``, ``tools/``
+and ``requirements.txt``. The documentation (README, RESULTS), LICENSE, caches, runs and results are
 left out, so that filling the results into RESULTS.md does not change the digest. Standard library only: no GPU, no
 compilation.
 """
@@ -22,8 +22,8 @@ sys.path.insert(0, str(next(p / "common" / "kernels" for p in ROOT.parents if (p
 from hffn_cuda import provenance  # noqa: E402
 
 SHARED = {"pythia": ("common", "pythia", "hffn_pythia"), "kernels": ("common", "kernels", "hffn_cuda")}
-FOLDERS = ("hffn_pythia_cuda", "checks", "bench", "sources", "tools")
-FILES = ("check.sh", "launch.sh", "requirements.txt")
+FOLDERS = ("hffn_pythia_cuda", "checks", "sources", "tools")
+FILES = ("requirements.txt",)
 
 
 def files() -> dict[str, str]:

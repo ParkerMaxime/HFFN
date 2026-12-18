@@ -74,40 +74,42 @@ class HFFNDualRoute:
     input_group_offsets: torch.Tensor | None = None
 
 
-def balanced_group_offsets(cost: torch.Tensor) -> torch.Tensor:
-    """Partition of ``cost.numel()`` items into the G4 groups, balancing the summed cost (int32[5])."""
+def balanced_group_offsets(cost: torch.Tensor, groups: int = G4_GROUPS) -> torch.Tensor:
+    """Partition of ``cost.numel()`` items into ``groups`` groups (default: the G4 groups), balancing the summed cost (int32[groups + 1])."""
     total, boundaries, cumulative, target = int(cost.sum()), [0], 0, 1
     for item, value in enumerate(cost.tolist()):
         cumulative += int(value)
-        while target < G4_GROUPS and cumulative >= round(total * target / G4_GROUPS):
+        while target < groups and cumulative >= round(total * target / groups):
             boundaries.append(item + 1)
             target += 1
-    while len(boundaries) < G4_GROUPS:
+    while len(boundaries) < groups:
         boundaries.append(boundaries[-1])
     boundaries.append(cost.numel())
     return torch.tensor(boundaries, dtype=torch.int32)
 
 
-def _reverse(layer: HFFNCompactG4Layer, offsets: torch.Tensor, index: torch.Tensor) -> tuple[torch.Tensor, ...]:
+def reverse_route(offsets: torch.Tensor, index: torch.Tensor, d_ff: int, d_model: int,
+                  groups: int = G4_GROUPS) -> tuple[torch.Tensor, ...]:
     """Slots grouped by feature (stable, so hidden-major order is kept inside a feature), the hidden neuron owning each,
-    and the G4 partition of the features balancing their slot counts."""
-    count = torch.bincount(index.to(torch.int64), minlength=layer.d_model).to(torch.int32)
-    by_feature = torch.empty(layer.d_model + 1, dtype=torch.int32)
+    and the partition of the features into ``groups`` groups balancing their slot counts. The one constructor of the
+    reverse routes (the FFN training layer and the dual route of the Pythia runtimes call it directly)."""
+    count = torch.bincount(index.to(torch.int64), minlength=d_model).to(torch.int32)
+    by_feature = torch.empty(d_model + 1, dtype=torch.int32)
     by_feature[0] = 0
     by_feature[1:] = torch.cumsum(count, 0)
     slots = torch.argsort(index.to(torch.int64), stable=True)
     degrees = (offsets[1:] - offsets[:-1]).to(torch.int64)
-    owner = torch.repeat_interleave(torch.arange(layer.d_ff, dtype=torch.int64), degrees)
-    return by_feature, slots.to(torch.int32), owner.index_select(0, slots).to(torch.int16), balanced_group_offsets(count)
+    owner = torch.repeat_interleave(torch.arange(d_ff, dtype=torch.int64), degrees)
+    return by_feature, slots.to(torch.int32), owner.index_select(0, slots).to(torch.int16), balanced_group_offsets(count, groups)
 
 
 def build_dual_route(layer: HFFNCompactG4Layer, *, up: bool = False) -> HFFNDualRoute:
     """The reverse slot schedules from the hidden-major slots: down by output feature, and with ``up`` the up by input
     feature too (the training backward)."""
-    down_offsets, down_slots, down_hidden, output_groups = _reverse(layer, layer.down_row_offsets, layer.down_idx)
+    down_offsets, down_slots, down_hidden, output_groups = reverse_route(layer.down_row_offsets, layer.down_idx, layer.d_ff, layer.d_model)
     if not up:
         return HFFNDualRoute(down_offsets, down_slots, down_hidden, output_groups)
-    up_offsets, up_slots, up_hidden, input_groups = _reverse(layer, layer.up_row_offsets, layer.up_idx)
+    up_offsets, up_slots, up_hidden, input_groups = reverse_route(layer.up_row_offsets, layer.up_idx, layer.d_ff, layer.d_model)
     return HFFNDualRoute(down_offsets, down_slots, down_hidden, output_groups, up_offsets, up_slots, up_hidden, input_groups)
 
 

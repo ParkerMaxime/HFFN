@@ -27,7 +27,12 @@ BUILD = COMMON / "build"
 INFERENCE = COMMON / "kernels/hffn_compact_g4_inference.cpp"
 INFERENCE_N1 = COMMON / "kernels/hffn_compact_g4_inference_n1.cpp"
 
-FLAGS = ["-O3", "-ffast-math", "-mno-recip", "-mavx2", "-mfma", "-std=c++17", "-fPIC", "-shared", "-pthread"]
+# The owner's backward-route bundle, exported once here and read by both training consumers (ffn/training
+# build.py and llm/training build_entry.py). FLAGS is built from ISA_FLAGS with the same content and order as
+# before, so the ffn/training command text is unchanged character for character.
+ISA_FLAGS = ["-mavx2", "-mfma"]
+DOWN_TOKEN_CONTIGUOUS = "-DHFFN_G4_DOWN_TOKEN_CONTIGUOUS"
+FLAGS = ["-O3", "-ffast-math", "-mno-recip", *ISA_FLAGS, "-std=c++17", "-fPIC", "-shared", "-pthread"]
 N1_FLAGS = ["-fvisibility=hidden", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
 
 
@@ -88,3 +93,18 @@ class InferenceKernel:
         if n1_path is not None:
             self._n1_lib = ctypes.CDLL(str(n1_path))
             self.forward_dual_slots_n1_nt = _bind(self._n1_lib, "hffn_compact_forward_dual_slots_n1_nt_f32", [_I] + [_P] * 12 + [_I] * 3 + [_P] * 6)
+
+
+class TrainingInferenceForward:
+    """Route the N = 1 training call to its dedicated sibling inference entry."""
+
+    def __init__(self, kernel: InferenceKernel):
+        self._kernel = kernel
+
+    def forward_dual_slots_nt(self, threads, x_nt, hidden_groups, b_up, up_offsets, up_idx, up_val, b_down,
+                              down_output_offsets, down_hidden, down_val, down_slots, output_groups, n, h, f,
+                              x_t, y_nt, y_t, z, activation, timing):
+        forward = self._kernel.forward_dual_slots_n1_nt if n == 1 else self._kernel.forward_dual_slots_nt
+        forward(threads, x_nt, hidden_groups, b_up, up_offsets, up_idx, up_val, b_down,
+                down_output_offsets, down_hidden, down_val, down_slots, output_groups, n, h, f,
+                x_t, y_nt, y_t, z, activation, timing)

@@ -1,247 +1,100 @@
-# Results — publication bench v2
+# Results — v3 of the runtime (2026-12-18)
 
-Measured on the frozen candidate of every leaf (see *Code provenance*), 16 qualified runs, 2026-11-09 and 2026-11-10. This
-file gives the protocol, the runs, the reading and the limits shared by every leaf. Each leaf's own `RESULTS.md` holds its
-full tables. v2 replaces v1 as the published version of the runtime; the decision to publish it with the losses written
-below as limits is the user's (verdict of 2026-11-10: "Oui, les 16 feuilles").
+<!-- Generated from the records named under Runs by the results generator of the bench; edit only the hand-written blocks, which a new generation keeps. -->
 
-Every figure carries its evidence class: **measured** (read in a run with status `passed`, exit code 0 and full
-coverage, named by its run), **estimated** (a calculation or a partial counter) or **hypothesis** (an explanation that no
-control isolates). Unless a line says otherwise, a figure here is measured.
+<!-- BEGIN HAND-WRITTEN: introduction -->
+Measured on the frozen candidate of every leaf (see *Code provenance*): sixteen leaves, on one Apple M1 Mac (base M1, 16 GB, passively cooled) and on one tower of the local network (Intel i5-9400F, GeForce GTX 1660 6 GiB) for the x86 and Nvidia leaves, 2026-12-17 and 2026-12-18. This file gives the protocol, the runs, the reading and the limits shared by every leaf; each leaf's own `RESULTS.md` holds its tables. v3 replaces v2 as the published version of the runtime.
+
+Every figure carries its evidence class: **measured** (read in a run with status `passed`, exit code 0 and full coverage, named by its run), **estimated** (a calculation or a partial counter) or **hypothesis** (an explanation that no control isolates). Unless a line says otherwise, a figure here is measured. Nothing here is a claim of convergence equivalence, of a global speed-up or of generalisation to other hardware.
 
 ## What was measured
 
-For each of the 16 leaves, three arms in the same processes: **A** (the version published before, v1), **B** (the version
-published here) and the **dense control** (the same fixed support executed as the dense PyTorch FFN or model of the leaf).
-Two leaves are published for the first time and run B and dense only: `gpu/m1/ffn/training` and `gpu/nvidia/llm/training`.
+For each of the sixteen leaves, four arms in the same processes: **B** (this version, v3), **A** (the version published before, v2, run again here from its published tree), a **copy** of B (an independent instance, the control of the noise) and the **dense control** (the same fixed support executed as the dense PyTorch FFN or model of the leaf, never a production path). A leaf is compared three ways: B against A on the leaf's frozen cells (does B replace A), B against dense on every cell of its grid, and the memory of each arm.
 
-- FFN leaves: one isolated FFN, at block sizes `N` of 1, 8, 64 and 512 tokens (inference), or the training step
-  (forward, backward, AdamW; x86 FFN training has no N = 1 cell), on ten synthetic cells: `512_2048` at 30 %, `512_2048` at
-  5, 10, 20, 50, 75, 90 and 100 % (`d005` to `d100`), `256_1024_d010` and `1024_4096_d010`. The reference cell is
-  `512_2048_d020`.
-- LLM leaves: the whole request of a Pythia model (410M at 10, 20 and 80 % FFN density; the Nvidia training leaf adds
-  Pythia-70M at 10, 50 and 80 %): prefill and decode (batch 1 and 4) for inference, a training step (batch 1, 32 or 128
-  tokens) for training. The reference cell is `pythia410m_sparse20`. A whole-model ratio is bounded by the dense non-FFN
-  parts: an FFN-only figure is never projected onto the model.
-
-Nothing here is a claim of convergence equivalence, of a global speed-up or of generalisation to other hardware.
+- FFN leaves: one isolated FFN at block sizes `N` of 1 to 512 tokens (inference) or one training step (forward, backward, AdamW), on `512_2048` at several densities and on other `d_model x d_ff` shapes; the frozen cells are `512_2048_d010` at `N1` (or `N4`/`N8` on x86) and `N512`, `512_2048_d075` at `N64` and `1024_4096_d010` at `N512`.
+- LLM leaves: the whole request of a Pythia model (inference: prefill and decode at batch 1 and 4, Pythia-70M and 410M at several densities; training: one step of batch 1 and 32 or 128 tokens); the frozen cells are Pythia-70M at 10 % and 80 % density. A whole-model ratio is bounded by the dense non-FFN parts: an FFN-only figure is never projected onto the model.
 
 ## Protocol
 
-- Rule: *Timing and noise* of the repository (schedule, noise band, per-arm memory), with the full protocol of the branch
-  for a publication. The bench is prepared and frozen before the run and is not distributed.
-- Forms (how the arms share processes): **C**, the arms of a cell co-resident in one process and timed in ABBA order over
-  windows on the same inputs, an in-process dense copy as the A/A; **P**, one arm per process, A/A between processes of one
-  session; **pair**, the GPU form of the Nvidia and M1 GPU inference entries, the arm and its copy alternating call by call.
-  Each entry's form per cell is in the *Runs* table; the M1 GPU forms P and pair have no block lifecycle (written limit).
-- Before any timed window, in every process, gates: copy identity (form C: process identity of every instance), then the
-  float64 or token gate of the leaf. A failed gate fails the run.
-- Each arm is warmed up before its first timed call. On the M1 (passive cooling): a long warm-up, every arm rebuilt at each
-  block where the entry says so, the thermal state recorded before each process. The ratio of a cell is the median over
-  processes of the per-process median of the timed windows; [min–max] is over sessions.
-- Reference cell: 5 processes per arm and 2 sessions; every other cell: 3 processes and 1 session. A pooled two-session
-  median can lie outside the [min–max] of the per-session ratios when the sessions differ in level.
-- `delta` = the largest `|copy / arm - 1|` over the A/A pairs of the run, in-process copy for forms C and pair, between
-  processes of one session for form P. It is **applied**: a gain over A is stated only if `1 - ratio > delta`, no loss only
-  if `ratio <= 1 + delta`. A memory ratio is read at 2 % and is not moved by `delta`.
-- Criterion of replacement of A by B: B loses no time beyond `delta` and no memory beyond 2 % on the primary reading; a
-  gain is stated only beyond `delta`; a B that does not meet it needs a functional reason and the user's verdict.
-- Memory primary reading per cell: `retained_bytes` (form C), `device_memory_peak` (CUDA, forms P and pair),
-  `footprint_timed_max_bytes` (M1, P and pair), `rss_timed_max_bytes` (x86 P and pair). The peak of the process lifetime
-  includes the gates and is never read per arm.
-- Machines: M1 = an Apple M1 Mac with 16 GB, passively cooled; x86 = an OVH cloud VM, AMD EPYC-Milan, 8 vCPU; Nvidia = an
-  OVH cloud VM with one Quadro RTX 5000 (16 GB), 4 vCPU. x86 and Nvidia ran on shared VMs. In v1 the x86 figures came from
-  an AMD EPYC 9R14 and the Nvidia ones from a Tesla T4: **no figure of v1 is compared with a figure of v2**.
-- The run folders (configuration, provenance, raw observations) and the bench that produced them are **not distributed**:
-  the figures can be read here but not regenerated from this tree. The checks of each leaf are in its `README.md`.
+- Timing and noise rule `hffn-measure-v10`, with the full protocol for a publication. The bench is prepared and frozen before the run and is not distributed.
+- *Process and arms.* A fresh process holds one export; it builds each arm once, in an order balanced over the processes, checks each arm's output digest, warms up, then runs whole cycles of interleaved rows. At most four arms; where they do not fit in memory the tool takes the pair or the sequential form from measured sizes.
+- *Stop and statement.* Processes come in waves; a cell closes when the half-width of its copy is at most `log 1.02`. The ratio of a cell is the median over the processes of the per-process log-ratio, with the exact order-statistic 95 % interval; `delta` is the noise band of that arm and cell (at least 0.5 %). A *gain* is `1 - ratio > delta`, *no loss* is `ratio <= 1 + delta`. A cell still open at its bound is *not within the 2 % band*: it is reported with its ratios, intervals and `delta`, states no gain and no bound, and the no-loss of B against A reads it at its measured `delta`.
+- *Parity first.* No gate runs inside a timed item: the parity of the leaf is held in a ledger keyed by the files executed, the gates, the export, the environment and the toolchain; a digest that differs stops the item. The parity of this publication is that of the full every-export checks of 2026-12-16 (prerequisites, bound to the trees by their frozen digest), not rerun.
+- *Memory.* Each judged arm is read in fresh, untimed processes (5 per arm on M1 CPU, 2 elsewhere); a difference is stated only beyond `max(2 %, mu)`, `mu` the spread of the control arms. Primary readings: M1 CPU the interval maximum of the process physical footprint; M1 GPU the process footprint less the MPS allocator's reserve not in use (native Metal buffers stay counted); x86 the process peak resident set; Nvidia the CUDA peak allocated memory.
+- *Dense after the pause.* On x86 the machine declares a 0.05 s untimed pause after each sample of a dense arm: without it a dense sample slowed the windows after it (3.5x on the smallest cell). The x86 FFN items of this version ran under it; the x86 LLM items ran before it was declared (their carry-over after the dense arm was 0.98 to 1.01, measured).
+- Absolute times of different runs are never compared; no figure of this file is compared with a figure of v2 (the v2 figures were measured on other machines, since retired).
+<!-- END HAND-WRITTEN: introduction -->
 
-## Runs
+## Results
 
-| Entry | Run | Processes | Duration (s) | Forms | delta | A/A pairs |
+Every leaf's `RESULTS.md` holds its figures, every measured cell, its memory cells, its coverage and its runs.
+
+## B against A, per leaf (the frozen cells)
+
+| Leaf | Frozen cells read | Time loss | Gain beyond delta | Not within the 2 % band | Memory B/A within | Memory B/A range |
 |---|---|---|---|---|---|---|
-| `m1-cpu-ffn-inference` | `m1-cpu-ffn-inference/publication_20261109T210137Z_34842` | 37 | 2912 | C | 0.341 | 148 |
-| `m1-cpu-ffn-training` | `m1-cpu-ffn-training/publication_20261109T215023Z_60616` | 37 | 3282 | C | 0.074 | 148 |
-| `m1-cpu-llm-inference` | `m1-cpu-llm-inference/publication_20261109T224516Z_86139` | 22 | 10847 | C + P | 0.110 | 88 |
-| `m1-cpu-llm-training` | `m1-cpu-llm-training/publication_20261110T014614Z_99837` | 48 | 6364 | P | 0.034 | 96 |
-| `m1-gpu-ffn-inference` | `m1-gpu-ffn-inference/publication_20261110T035231Z_6603` | 111 | 1613 | pair | 0.628 | 444 |
-| `m1-gpu-ffn-training` | `m1-gpu-ffn-training/publication_20261110T041933Z_36349` | 37 | 3177 | C | 0.298 | 148 |
-| `m1-gpu-llm-inference` | `m1-gpu-llm-inference/publication_20261110T051239Z_55600` | 48 | 2117 | pair | 0.037 | 192 |
-| `m1-gpu-llm-training` | `m1-gpu-llm-training/publication_20261110T054806Z_68384` | 9 | 1489 | P | 0.017 | 18 |
-| `nvidia-ffn-inference` | `nvidia-ffn-inference/publication_20261110T085635Z_76805` | 111 | 2921 | pair | 0.120 | 444 |
-| `nvidia-ffn-training` | `nvidia-ffn-training/publication_20261110T023725Z_3664` | 111 | 2316 | pair | 0.234 | 444 |
-| `nvidia-llm-inference` | `nvidia-llm-inference/publication_20261110T031657Z_5365` | 48 | 2228 | pair | 0.055 | 192 |
-| `nvidia-llm-training` | `nvidia-llm-training/publication_20261110T035523Z_9800` | 28 | 1638 | C + P | 0.217 | 56 |
-| `x86-ffn-inference` | `x86-ffn-inference/publication_20261110T085622Z_76740` | 37 | 3383 | C | 0.068 | 148 |
-| `x86-ffn-training` | `x86-ffn-training/publication_20261109T222243Z_75788` | 37 | 1941 | C | 0.474 | 111 |
-| `x86-llm-inference` | `x86-llm-inference/publication_20261109T232405Z_89492` | 16 | 4285 | C | 0.070 | 64 |
-| `x86-llm-training` | `x86-llm-training/publication_20261110T003615Z_94748` | 16 | 5961 | C | 0.035 | 32 |
+| [M1 CPU FFN inference](cpu/m1/ffn/inference/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 1.002-1.008 |
+| [M1 CPU FFN training](cpu/m1/ffn/training/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 0.991-1.014 |
+| [M1 CPU LLM inference](cpu/m1/llm/inference/compact/RESULTS.md) | 4 | none | 0 | 0 | 4/4 | 1.000-1.005 |
+| [M1 CPU LLM training](cpu/m1/llm/training/RESULTS.md) | 4 | none | 4 | 0 | 2/2 | 0.999-1.004 |
+| [M1 GPU FFN inference](gpu/m1/ffn/inference/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 0.995-1.007 |
+| [M1 GPU FFN training](gpu/m1/ffn/training/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 0.993-1.005 |
+| [M1 GPU LLM inference](gpu/m1/llm/inference/pythia_torch_attention/RESULTS.md) | 4 | none | 0 | 0 | 3/4 | 0.997-1.036 |
+| [M1 GPU LLM training](gpu/m1/llm/training/RESULTS.md) | 3 | none | 3 | 0 | 2/2 | 0.994-0.998 |
+| [x86 FFN inference](cpu/x86/ffn/inference/RESULTS.md) | 4 | none | 0 | 1 | 3/3 | 1.000-1.000 |
+| [x86 FFN training](cpu/x86/ffn/training/RESULTS.md) | 4 | none | 0 | 1 | 3/3 | 1.000-1.000 |
+| [x86 LLM inference](cpu/x86/llm/inference/RESULTS.md) | 4 | none | 0 | 0 | 4/4 | 1.000-1.000 |
+| [x86 LLM training](cpu/x86/llm/training/RESULTS.md) | 4 | none | 4 | 0 | 2/2 | 0.999-1.000 |
+| [Nvidia FFN inference](gpu/nvidia/ffn/inference/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 1.000-1.000 |
+| [Nvidia FFN training](gpu/nvidia/ffn/training/RESULTS.md) | 4 | none | 0 | 0 | 3/3 | 1.000-1.000 |
+| [Nvidia LLM inference](gpu/nvidia/llm/inference/RESULTS.md) | 4 | none | 0 | 0 | 4/4 | 1.000-1.000 |
+| [Nvidia LLM training](gpu/nvidia/llm/training/RESULTS.md) | 4 | none | 0 | 0 | 2/2 | 1.000-1.000 |
 
-Qualification guards, checked on every process record: 10,243 gate results, none with `passed` other than `true`;
-`swapouts_timed` 0 in every process; the thermal state of the 349 M1 processes reads no thermal warning. Every ratio of
-the run summaries, every `delta` and every primary memory ratio was recomputed from the raw observations by an
-independent script and reproduced exactly.
+## B against dense, per leaf (every cell measured)
 
-**Unqualified, no number drawn**: `x86-ffn-inference/publication_20261109T211059Z_39791` and
-`nvidia-ffn-inference/publication_20261110T015128Z_608`, both `EXIT` 124 (the ceiling was reached under the first sizing;
-the entries were rerun under raised ceilings). They count for nothing here.
+| Leaf | Cells | Median B / dense [min-max] | Statements | Memory cells | Cells of the design not measured |
+|---|---|---|---|---|---|
+| [M1 CPU FFN inference](cpu/m1/ffn/inference/RESULTS.md) | 96 | 2.384 [0.090-9.678] | gain 19, loss 73, not within the 2 % band 2, within the band 2 | 16 | 6 |
+| [M1 CPU FFN training](cpu/m1/ffn/training/RESULTS.md) | 102 | 0.445 [0.051-7.756] | gain 77, loss 22, within the band 3 | 17 | 0 |
+| [M1 CPU LLM inference](cpu/m1/llm/inference/compact/RESULTS.md) | 23 | 1.168 [0.606-6.385] | gain 10, loss 13 | 14 | 13 |
+| [M1 CPU LLM training](cpu/m1/llm/training/RESULTS.md) | 6 | 0.960 [0.850-1.675] | gain 3, loss 2, within the band 1 | 3 | 12 |
+| [M1 GPU FFN inference](gpu/m1/ffn/inference/RESULTS.md) | 102 | 1.057 [0.430-3.636] | gain 39, loss 55, within the band 8 | 17 | 0 |
+| [M1 GPU FFN training](gpu/m1/ffn/training/RESULTS.md) | 96 | 0.558 [0.133-3.326] | gain 86, loss 8, within the band 2 | 16 | 6 |
+| [M1 GPU LLM inference](gpu/m1/llm/inference/pythia_torch_attention/RESULTS.md) | 16 | 0.709 [0.445-2.210] | gain 14, loss 2 | 10 | 20 |
+| [M1 GPU LLM training](gpu/m1/llm/training/RESULTS.md) | 3 | 1.064 [0.942-1.074] | gain 1, loss 2 | 2 | 12 |
+| [x86 FFN inference](cpu/x86/ffn/inference/RESULTS.md) | 41 | 0.612 [0.141-5.273] | gain 14, loss 9, not within the 2 % band 18 | 10 | 0 |
+| [x86 FFN training](cpu/x86/ffn/training/RESULTS.md) | 40 | 0.335 [0.049-3.810] | gain 8, loss 5, not within the 2 % band 27 | 10 | 0 |
+| [x86 LLM inference](cpu/x86/llm/inference/RESULTS.md) | 16 | 0.811 [0.588-2.903] | gain 9, loss 6, within the band 1 | 10 | 0 |
+| [x86 LLM training](cpu/x86/llm/training/RESULTS.md) | 6 | 0.964 [0.914-1.308] | gain 3, loss 2, within the band 1 | 3 | 0 |
+| [Nvidia FFN inference](gpu/nvidia/ffn/inference/RESULTS.md) | 40 | 1.041 [0.288-5.515] | gain 20, loss 20 | 10 | 0 |
+| [Nvidia FFN training](gpu/nvidia/ffn/training/RESULTS.md) | 40 | 1.023 [0.272-4.519] | gain 20, loss 20 | 10 | 0 |
+| [Nvidia LLM inference](gpu/nvidia/llm/inference/RESULTS.md) | 16 | 0.941 [0.859-2.417] | gain 9, loss 7 | 10 | 0 |
+| [Nvidia LLM training](gpu/nvidia/llm/training/RESULTS.md) | 6 | 1.136 [0.914-1.322] | gain 2, loss 4 | 3 | 0 |
 
-## Not covered
-
-- `gpu/m1/llm/training`: Pythia-410M at 20 % and 80 % are out of the timed grid, by decision (the HFFN timed process fails
-  the swap guard in the smokes on the 16 GB Mac); the leaf's check covers every export at parity only.
-- `gpu/nvidia/llm/inference`: one export of the family (`O1`) is a failed export by decision of the user (2026-11-07); the
-  timing says nothing on it.
-- `gpu/m1/ffn/training`: no primary per-arm memory reading (below, limit 6).
-- x86 FFN training has no N = 1 cell.
-- MoE, multilayer and lateral variants are not part of this tree.
-
-## B against A, per entry
-
-| Entry | delta | Cells with A | B/A median of cells | gain | within delta | loss | Memory cells with A | loss > 2 % | gain > 2 % |
-|---|---|---|---|---|---|---|---|---|---|
-| `m1-cpu-ffn-inference` | 0.341 | 40 | 1.000 | 0 | 40 | 0 | 10 | 0 | 0 |
-| `m1-cpu-ffn-training` | 0.074 | 40 | 0.769 | 28 | 9 | **3** | 10 | **2** | 0 |
-| `m1-cpu-llm-inference` | 0.110 | 12 | 0.999 | 4 | 8 | 0 | 3 | 0 | 1 |
-| `m1-cpu-llm-training` | 0.034 | 6 | 0.998 | 0 | 6 | 0 | 3 | 0 | 2 |
-| `m1-gpu-ffn-inference` | 0.628 | 40 | 1.006 | 0 | 40 | 0 | 10 | 0 | 0 |
-| `m1-gpu-ffn-training` | 0.298 | — (first publication) | | | | | — | | |
-| `m1-gpu-llm-inference` | 0.037 | 12 | 1.001 | 0 | 12 | 0 | 3 | 0 | 0 |
-| `m1-gpu-llm-training` | 0.017 | 2 | 1.435 | 0 | 0 | **2** | 1 | 0 | 0 |
-| `nvidia-ffn-inference` | 0.120 | 40 | 1.000 | 0 | 40 | 0 | 10 | 0 | 0 |
-| `nvidia-ffn-training` | 0.234 | 40 | 1.000 | 0 | 40 | 0 | 10 | 0 | 0 |
-| `nvidia-llm-inference` | 0.055 | 12 | 1.002 | 0 | 12 | 0 | 3 | 0 | 0 |
-| `nvidia-llm-training` | 0.217 | — (first publication) | | | | | — | | |
-| `x86-ffn-inference` | 0.068 | 40 | 1.204 | 0 | 2 | **38** | 10 | **10** | 0 |
-| `x86-ffn-training` | 0.474 | 30 | 0.725 | 7 | 23 | 0 | 10 | 0 | 0 |
-| `x86-llm-inference` | 0.070 | 12 | 1.036 | 0 | 9 | **3** | 3 | 0 | 0 |
-| `x86-llm-training` | 0.035 | 6 | 0.977 | 2 | 4 | 0 | 3 | 0 | 3 |
-
-A cell is *gain* or *loss* only beyond `delta`. "Memory cells with A" counts the cells where the primary memory ratio of B
-over A is read at 2 %.
-
-## Measured: reference cells (median ratio B/dense; the full tables are in each leaf's `RESULTS.md`)
-
-"Loss" means slower than dense. FFN `512_2048_d020`:
-
-| Entry | N1 | N8 | N64 | N512 |
-|---|---:|---:|---:|---:|
-| x86 FFN inference | 0.263 | 0.470 | 0.448 | 0.770 |
-| x86 FFN training | | 0.719 | 0.844 | 1.301 |
-| Nvidia FFN inference | 0.688 | 1.186 | 1.034 | 1.441 |
-| Nvidia FFN training | 0.218 | 0.233 | 0.268 | 0.727 |
-| M1 CPU FFN inference | 1.502 | 1.487 | 1.656 | 2.526 |
-| M1 CPU FFN training | 0.214 | 0.118 | 0.507 | 1.926 |
-| M1 GPU FFN inference | 1.258 | 1.214 | 1.296 | 1.016 |
-| M1 GPU FFN training | 0.663 | 0.750 | 0.980 | 0.869 |
-
-Pythia-410M `sparse20`, whole request or step:
-
-| Entry | decode_b1 | decode_b4 | prefill_b1 | prefill_b4 | b1_t32 | b1_t128 |
-|---|---:|---:|---:|---:|---:|---:|
-| x86 LLM inference | 0.546 | 0.658 | 0.741 | 0.854 | | |
-| Nvidia LLM inference | 0.951 | 0.919 | 1.329 | 1.410 | | |
-| M1 GPU LLM inference | 0.571 | 0.536 | 0.775 | 1.025 | | |
-| M1 CPU LLM inference | 0.706 | 0.694 | 1.561 | 2.104 | | |
-| x86 LLM training | | | | | 0.799 | 1.045 |
-| Nvidia LLM training | | | | | 0.797 | 0.908 |
-| M1 CPU LLM training | | | | | 0.797 | 1.621 |
-
-M1 GPU LLM training has no `sparse20` cell in the timed grid (410M at 10 %: 0.925 at `b1_t32`, 1.350 at `b1_t128`).
-Whether a ratio against dense is a gain or a loss is read against the `delta` of its run, given in each leaf's table: under
-a wide `delta` several of these cells are not distinguishable from 1.
-
-## Storage (measured, `retained_bytes`, `512_2048` slice of M1 CPU FFN inference)
-
-The adapter's count of the arm's own tensors, in bytes: dense 8,398,848; B at d005 654,978, d010 1,282,512, d020
-2,543,472, d050 6,320,142, d075 9,464,856, d090 11,352,852, d100 12,609,564 (ratios to dense 0.078, 0.153, 0.303, 0.753,
-1.127, 1.352, 1.501). The compact layout is smaller than the dense pair up to a density between 50 and 75 %. It does not see
-native buffers; the other leaves' counts are in their tables.
-
+<!-- BEGIN HAND-WRITTEN: reading and limits -->
 ## Reading
 
-- **Density decides the sign (measured, within each run).** Along the `512_2048` slice the ratio against dense rises with
-  density (for example M1 CPU FFN inference, `retained_bytes`, above). At the reference density (20 %) the ratio is below 1
-  at every N on x86 FFN inference (0.263 to 0.770) and on Nvidia FFN training (0.218 to 0.727), and above 1 at every N on
-  M1 CPU FFN inference (1.502 to 2.526) and on M1 GPU FFN inference (1.016 to 1.296); whether a ratio lies beyond `delta` is
-  read in each leaf's table. At high density, metadata and indirection make HFFN slower than dense; this is the expected
-  boundary of the format, reported and not hidden.
-- **Large blocks favour dense at the reference density (measured).** N512 is the largest ratio of the reference cell on
-  every FFN entry except `m1-gpu-ffn-inference` and `m1-gpu-ffn-training`. Hypothesis, not isolated: at large N the dense
-  GEMM reaches its throughput regime, while the gather and scatter of the compact path do not.
-- **Whole-model requests.** Each figure covers the whole request, so the dense non-FFN parts bound every ratio. At
-  `sparse20`, the decode ratio against dense is below 1 on every hardware (0.536 to 0.951), the prefill ratio is below 1 on
-  x86 and on the M1 GPU (except prefill_b4, 1.025) and above 1 on the M1 CPU and on Nvidia; the `delta` of each run is in the
-  leaf tables. At `sparse80` the primary memory reading of B exceeds dense in every LLM entry that has an 80 % cell, except
-  `x86-llm-training` (0.921).
-- **B against A.** B equals A within `delta` and 2 % on `m1-cpu-ffn-inference`, `m1-gpu-ffn-inference`,
-  `m1-gpu-llm-inference`, `nvidia-ffn-inference`, `nvidia-ffn-training` and `nvidia-llm-inference`, and on the time of
-  `m1-cpu-llm-training`; B gains over A on `m1-cpu-ffn-training` (28 cells), `x86-ffn-training` (7), `m1-cpu-llm-inference` (4)
-  and `x86-llm-training` (2), and on memory in `m1-cpu-llm-inference` (1 cell), `m1-cpu-llm-training` (2) and
-  `x86-llm-training` (3). B loses against A in four entries, described under *Limits* 1 to 4.
-- **Memory (measured).** On every LLM entry B reads below dense at 10 and 20 % (0.489 to 0.749). The readings differ by form
-  (`retained_bytes`, `footprint_timed_max_bytes`, `device_memory_peak`) and are not compared with each other.
+- *Measured.* B loses no time against A on any frozen cell of the sixteen leaves read (time no-loss at the measured `delta`). A gain of B over A, beyond `delta`, is stated on the frozen cells of M1 CPU LLM training, x86 LLM training and M1 GPU LLM training only; on the other leaves B / A is within the band: B replaces A without a stated gain, which the repository accepts only with a functional reason (the unification of the paths of v3, and the fixes listed in each leaf's `README.md`).
+- *Measured.* Against dense, B is faster on the sparse cells and slower at high density and at small blocks on several leaves: the expected boundary of the format. 
+- *Measured.* Memory: B is within the band of A on every memory cell of every leaf except one: see Limit 1.
 
 ## Limits
 
-Written limits carried with their evidence class and run; each is a loss or a weakness of v2 that is **published, not
-repaired**. The verdict of the user of 2026-11-10 promoted v2 with these losses.
-
-1. **x86 FFN inference: time loss against A and memory loss against A (measured,
-   `x86-ffn-inference/publication_20261110T085622Z_76740`, `delta` 0.068).** B loses time beyond `delta` on 38 of 40 cells
-   (B/A median 1.204, range 1.078 to 1.692; reference cell: N1 1.638 [1.256–2.432], N8 1.125, N64 1.185, N512 1.318).
-   `retained_bytes` loses beyond 2 % on 10 of 10 cells (B/A 1.32 to 3.80); the difference B − A is 4,341,728 B on every
-   `512_2048` cell, 2,170,848 B at `256_1024_d010` and 8,683,488 B at `1024_4096_d010`, scaling with the hidden width and not
-   with the density (activation-bounded work space). Attribution to the whole-block call of the kernel (one call for the
-   block of N tokens) or to the AVX2 default build is a **hypothesis**: both reached B together and no control separates
-   them. The leaf's earlier promotions were judged on parity alone; this is the first timed reading against A.
-2. **x86 LLM inference: prefill loss against A (measured, `x86-llm-inference/publication_20261109T232405Z_89492`,
-   `delta` 0.070).** 3 of 12 cells: `sparse20 prefill_b4` 1.089, `sparse80 prefill_b1` 1.114, `sparse80 prefill_b4` 1.250;
-   decode is within `delta`. The leaf calls the same kernel as limit 1 (**hypothesis**, not isolated).
-3. **M1 GPU LLM training: time loss against A (measured, `m1-gpu-llm-training/publication_20261110T054806Z_68384`,
-   `delta` 0.017).** 410M at 10 %: B/A 1.396 (`b1_t32`) and 1.475 (`b1_t128`), memory 0.994. It is the price of the move of
-   the leaf onto the FFN training component of `gpu/m1/ffn/training`, judged on parity alone; the host-side bridging costs
-   (activation layout conversion, staging copies, output allocation, compact-gradient copy, handle conversion, transient
-   command objects, host synchronisation per call, native state allocated and not used) stay in the entry point of the leaf
-   and are **estimated**, declared in its README, not measured. 410M at 20 and 80 % are out of the timed grid.
-4. **M1 CPU FFN training: N1 loss and a memory excess against A (measured,
-   `m1-cpu-ffn-training/publication_20261109T215023Z_60616`, `delta` 0.074).** N1 loss on 3 of 40 cells (`d005` 1.132, `d010`
-   1.081, `d020` 1.076); memory +2.55 % (B/A 1.0255) on `512_2048_d005` and `256_1024_d010`, where the adapter counts the work
-   space `y_local` that A does not hold (**hypothesis**). The same entry gains on 28 cells (median B/A 0.769).
-5. **Bands too wide to discriminate (measured).** `delta` is 0.628 (`m1-gpu-ffn-inference`), 0.474 (`x86-ffn-training`),
-   0.341 (`m1-cpu-ffn-inference`), 0.298 (`m1-gpu-ffn-training`) and 0.234 (`nvidia-ffn-training`, one pair; 5 of 444 pairs
-   exceed 0.10). Under such a band "no loss" is a weak statement: a B up to 1.63 times slower than A in `m1-gpu-ffn-inference`
-   would still read "within delta". The rule is applied as written; the width is a limit of these entries.
-6. **`m1-gpu-ffn-training`: first publication, no primary memory reading per arm.** The adapter returns no `retained_bytes`
-   and form C holds every instance in one process. Only the growth at the first build remains (**estimated**; at
-   `512_2048_d020`: RSS 2.66, footprint 0.90, device 2.21 against dense). No memory claim is made for this leaf.
-7. **`nvidia-llm-training`: first publication** (B and dense only). **`nvidia-llm-inference`**: O1 is a failed export by user
-   verdict (2026-11-07).
-8. **Hardware changed between v1 and v2** (Tesla T4 to Quadro RTX 5000; AWS EPYC 9R14 to an OVH EPYC-Milan VM), and the x86
-   and Nvidia runs share their VMs. A comparison of v1 and v2 figures is not supported.
-9. **Other written limits.** M1 GPU forms P and pair without block lifecycle; the x86 Pythia-410M form C leaves a margin of
-   about 0.5 GiB on the 30 GB VM (one reading, peak RSS 31,675,084,800 B); the first timed window of some instances is slow
-   (for example the A instance of `x86-ffn-inference`, window 0 about ten times window 1) and is absorbed by the per-process
-   median, reported not removed; `retained_bytes` is not stated by the adapter for `m1-cpu-ffn-training`,
-   `x86-ffn-inference` and `x86-ffn-training`; a retained opt-in route of `gpu/m1/ffn/training` (`--owner-tile`) is a known
-   failing gate and is covered by neither the check nor the results.
-10. One campaign per entry, one machine each; no figure of one entry is compared with another's. No convergence
-    equivalence, global speed-up or hardware generalisation is claimed.
-11. **Degree of optimisation.** The kernels were judged on parity and, against the previous versions, on time and memory
-    only where the rule required it; they are not tuned for speed. Several proposals, each estimated above 2 % on the
-    quantity its leaf is judged on, are not done and are carried as written limits in the leaf folders' READMEs; the
-    figures above are the base they would be measured against, not a ceiling.
-
-## Full tables
-
-Each leaf's `RESULTS.md` holds the time table (B / dense and B / A, median [min–max] over processes and sessions) and the
-memory table of its run.
+1. **M1 GPU LLM inference, memory.** On `pythia70m_sparse80/decode_b1` the memory of B is 1.036 times that of A (band 0.0233): a memory loss of B against A on a frozen cell. `memory_B_over_A` of the other three cells is within (0.997-1.007). This is the one criterion of the replacement rule that B does not meet in the campaign (run `queue/m1-gpu/runs/publication-m1-r3-20261218T0931Z.4.m1-gpu-llm-inference.ba_20261218T102236Z`, ratio 1.0362 against the bound 1 + max(0.02, mu) = 1.0233, measured). The leaf is published under the user's verdict of 2026-12-18 (promote, the loss written as a limit); no memory no-loss is stated on that cell.
+2. **Intermittent parity failure, M1 GPU LLM inference.** The parity of `gpu/m1/llm/inference/pythia_torch_attention` shows an intermittent failure at `N = 512` (cause not established; written 2026-12-16). The leaf is published with it.
+3. **Cells not within the 2 % band.** `x86-ffn-inference 512_2048_d010/N4` (B/A 0.979, delta 0.039, n 40) and `x86-ffn-training 512_2048_d010/N8` (B/A 0.985, delta 0.031, n 16) did not close at their bound; the B / dense cells marked so in each leaf's table (18 and 27 on the x86 FFN grids, 2 on M1 CPU FFN inference) state no gain and no bound.
+4. **Cells cut or undeclared.** The grid of a family was cut where the timed processes would pass its time limit (6 h on the Mac): 57 cells of the M1 LLM-extension grids (M1 CPU LLM inference 13, M1 GPU LLM inference 20, M1 CPU LLM training 12, M1 GPU LLM training 12) were not measured, and 12 cells of the `128_512` export (M1 CPU FFN inference and M1 GPU FFN training, `N1` to `N512`) are not declared by the adapters of those leaves. The tower ran no extension grid. A cell not listed in a leaf's table is not measured, not 'unaffected'.
+5. **Cells that do not fit memory.** A training cell whose precheck finds that it does not fit the tower's card (5.62 GiB) ends as *not readable* with no figure; no cell of the tables of this version is in that case. Heat moved the HFFN / dense ratio by 4.6 % on one M1 CPU cell and by 0 % on M1 GPU (measured, a control of the campaign); its effect on the tower was not tested.
+6. **Nvidia LLM training** was measured under torch 2.8.0+cu129 only: the dense float32 control leaves its parity bound under torch 2.14.1.
+7. **One machine of each kind.** The M1 is cooled passively and one unit; the tower holds the x86 and the Nvidia leaves. A ratio holds for that machine and those cells. The tower replaces the retired cloud machines of v2: no figure is compared with v2's.
+8. **Dense control.** `dense` is the fixed-support masked dense control of each leaf; on x86 FFN inference the best-of-dense envelope is reported beside the eager control.
+9. **Bridging costs.** Where a consumer leaf was moved onto the path of an owner (M1 GPU LLM training onto the native FFN training context; the training leaves onto their inference kernels), the host-side costs of bridging (layout conversion, staging copies, output allocation, handle conversion, host synchronisation per call, and native state the adapter leaves allocated unused) stay in the consumer's entry point or adapter; their estimated counts are inside the times and memory above: the Nvidia leaves, 8 NumPy objects and 6 Python checks per layer (192 and 144 for a 24-layer export) at construction; M1 GPU LLM training, 6 `dispatch_sync`, 6 GIL release/acquire and 6 `torch_command_buffer` per step on Pythia-70M; M1 GPU FFN training, one `CFBridgingRetain` / `CFRelease` pair per call. M1 GPU LLM training also needs PyTorch 2.10.0 exactly (the bridge reads an internal header of it).
+10. **Three unifications are open** and are carried by this version: the reverse (by-feature) schedule of the x86 inference leaf is not on the one shared constructor; the N = 1 sidecar binding of the x86 FFN training leaf is declared twice; the M1 LLM training leaf does not use the grad-first write of the x86 one. None changes a result of this version: the first two are a duplicated constructor and a duplicated declaration; the third is a memory item (the M1 LLM training leaf keeps a gradient scratch that the x86 one does not write, 644,736,576 B at 410M and 80 % density, a counted size).
+11. **Parity is the prerequisites'.** The full every-export checks and gates of 2026-12-16 are bound to these trees by a frozen digest and were not repeated for this publication; the cleaned copy was checked by its import and bounded smoke on its own (see `README.md`).
+12. **The figures come from a bench that is not distributed**: they can be read here, not regenerated from this tree. A new measurement follows the protocol above.
+13. **Not compared.** No figure of this version is compared with a figure of v2, nor across the M1 and the tower.
 
 ## Code provenance
 
-The figures were measured on the frozen candidate tree of each leaf. The tree published here differs from it in path
-resolution (the folder is found from its own location, the assets from `HFFN_ASSETS`), documentation, comments, removed
-experimental switches and dropped diagnostics; the native kernel sources are the same or differ by comments only (checked
-by a textual diff against the candidate). Where cleaning changed executed code (the switches of the Metal FFN runtime, the path
-of a temporary folder, renamed check variables), the targeted parity of the leaf was run on the cleaned copy alone outside
-the repository (`README.md`, *Verification state*). This is a statement of equivalence by construction and by targeted
-parity, not a re-measurement: the timings were not rerun.
+The trees measured are the frozen candidates of the five hardware levels (M1 CPU, shared CPU, M1 GPU, x86, Nvidia), taken from the repository at the commits of the candidate (`4ae5a086`, `a529af07`, `c964350a`, `eaa48a18`, `edb4b537`); the published tree is these sources cleaned (comments, path resolution, removed switches and capsule tags; no kernel source changed beyond the ablation-tag cleaning). The tree is identified by one digest, computed outside this file (a file cannot hold its own hash, so this `runtime/RESULTS.md` is the one file left out of the digest) and recomputable from the folder that holds `runtime/`: `find runtime -type f ! -path runtime/RESULTS.md | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256` (paths relative, sorted, sha256 of path and content). Digest of the published tree: `658a24b28fd86316b01969cd15f664cf356e115425bb581e0935acf2908b2c91` (311 files besides this one, 2026-12-18). It includes the check added to the M1 CPU FFN inference leaf on 2026-12-18 (`check.sh`, `check_exports.py`); the digest before it, of 309 files, was `e30de222849d1333bb2176e23f4aaa5c15ee05168c20fc6c640740dabda62147`. The candidate's frozen trees and the kernel sources are unchanged by this addition.
+<!-- END HAND-WRITTEN: reading and limits -->

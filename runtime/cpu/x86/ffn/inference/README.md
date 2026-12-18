@@ -38,8 +38,15 @@ hffn/                   Python loader (ctypes) and tools
   provenance.py         hashes of the kernel and of the files of this folder (python -m hffn.provenance)
 reference/              sources.json (origin and hash of the kernel)
 ../../../../common/ffn/      shared test layers, outside this folder, imported as `hffn_ffn_layers` (`import hffn` puts it on `sys.path`): synth.py (generator of the synthetic layers, PCG64, reproducible), layers.py (the test layers, checked against reference/fingerprints.json), reference.py (float64 oracle), dense.py (dense PyTorch reference, benchmarks and tests only), reference/fingerprints.json (the pinned test layers)
-tests/                  pytest: parity (including T = 1, 2, 3, 8), bits, memory, absence of PyTorch
-bench/                  benchmarks, campaign.sh, aggregate.py, summarize.py, vm_setup.sh
+tests/                  pytest: parity (including T = 1, 2, 3, 8), bits, memory, absence of PyTorch; test_coverage.py (unittest,
+                        standard library): the planning and guard functions of the check; test_rounding_bound.py (unittest,
+                        numpy): the bound against float32 evaluations in four orders, the substituted computation exact
+                        in four orders, the float64 products against the compact sums
+check_exports.py        every-export check on the real exports, untimed: this leaf's kernel against the float64 oracle under a
+                        per-output rounding bound, and on substituted exact values bit for bit; gating positive controls
+rounding_bound.py       the check's float64 oracle and the per-output float32 forward error bound (numpy)
+exact_structure.py      the substituted integer values and their exact result (float64 products)
+coverage.py             the check's coverage and machine guard (standard library only)
 RESULTS.md              the figures of this version, with their provenance
 ```
 
@@ -149,88 +156,86 @@ The tests also check that the generated test layers and the benchmark inputs hav
 These layers are synthetic (about 10 % density) and nothing is stored: `hffn_ffn_layers/synth.py` generates each one from its
 case parameters and seed with numpy's PCG64 generator, and `hffn_ffn_layers.layers.load(name)` refuses a layer or an input
 whose fingerprint differs from `common/ffn/reference/fingerprints.json`. `layers.make_input(case, n)` regenerates the
-benchmark inputs deterministically. `import hffn` then `hffn_ffn_layers.layers.main()` checks the three layers (what `bench/campaign.sh` runs).
+benchmark inputs deterministically. `import hffn` then `hffn_ffn_layers.layers.main()` checks the three layers.
 
-## Benchmarks
+## How it is checked
 
-| Script | Measurement |
-|---|---|
-| `bench/threads.py` | scaling in T: kernel time per T, speed-up against T = 1, fastest T and smallest T within 5 % of it, per case and per N |
-| `bench/routes.py` | `baseline` against `dual` |
-| `bench/vs_dense.py --phase perf` | HFFN against four dense variants, warm and cold cache |
-| `bench/vs_dense.py --phase memory` | model, buffers held, RSS peak per call, pages touched |
-| `bench/memory.py` | runtime memory per route and N, serving scenario |
-| `bench/process_footprint.py --all` | memory of the whole process per method |
-| `bench/summarize.py <folder>` | `summary.md` tables of a folder |
-| `bench/campaign.sh`, `bench/aggregate.py` | the campaign and its multi-session aggregate |
-
-Common options: `--cpus LIST` fixes the affinity of the process (HFFN threads, PyTorch, OpenBLAS); `--threads T`
-fixes the number of kernel threads (default: the CPUs of the affinity, 8 at most); `--dense-threads N|all` fixes
-the threads of the dense methods (default: the same number as HFFN).
-
-Measurement rules (each rule corrects an observed bias):
-
-- Compare two kernel variants on `kernel_us` (time measured inside the kernel, without the Python/ctypes
-  overhead). Compare HFFN with dense in wall time, with the same Python entry point.
-- Never interleave, call by call, methods that wait actively (HFFN pool, OpenMP, OpenBLAS): the benchmarks
-  alternate by blocks, with a pause between blocks, including after the parity check that precedes the first
-  block.
-- Warm each block up for a duration (5 ms at least), not only a number of calls: after a pause, all methods run
-  about twice as slowly for 1 to 2 ms, and ten calls of a fast method do not cover this ramp.
-- Align the work buffers: with numpy's alignment, two instances of the same kernel differed by 0.93 to 1.22
-  depending on the buffer address. An A/A test (two identical copies) must return a ratio close to 1 before any
-  comparison.
-- Fix the glibc `mmap` threshold for memory measurements only: the scripts relaunch themselves with this
-  threshold.
-- `torch.compile`: the recompilation limit is raised, otherwise PyTorch silently falls back to eager mode after
-  8 batch sizes.
-
-## Measurement campaign on a dedicated machine (8 cores)
-
-`bench/campaign.sh` runs the measurements of this leaf on a dedicated multi-core machine, step by step, and writes a
-record that says whether the run can be read. The figures of this version come from a bench that is not distributed (see [`../../../../RESULTS.md`](../../../../RESULTS.md)); the tooling described here is the one of the leaf, kept to run the same kind of measurement again.
-
-**What it measures.** On 8 physical cores of one NUMA node, for the three test layers and N from 1 to 128: the compact
-kernel at T = 8 (recommended routes) against the best of the four dense methods, warm and cold cache; its memory
-against dense (model, buffers held, pages touched per call, whole process); its scaling from T = 1 to T = 8. It does
-not measure real models, d >= 1024, densities other than about 10 %, other processors or training.
-
-**Reading rule of the tool.** A cell (test layer, N) counts as "HFFN faster" if the ratio best dense / HFFN is above 1
-in **each** session; it is "stable" if (max - min) / median <= 10 % over the sessions; an unstable cell is reported
-with its interval and supports no statement.
-
-**Structure.** A session is a process; ratios are taken inside a process.
-
-| Folder of `results/<tag>/` | Contents |
-|---|---|
-| `s1`, `s2`, `s3` | three sessions: `threads.py`, `routes.py`, `vs_dense.py --phase perf` (HFFN at T, dense at T threads, warm and cold cache) |
-| `dense4`, `dense1` | dense at 4 then 1 thread, HFFN unchanged, warm cache: 8 threads are not necessarily the best setting of dense, especially at small N |
-| `t4` | HFFN at 4 threads against dense at 4 threads |
-| `once` | memory against dense, runtime memory, process footprint |
-| `AGGREGATE.md` | ratios as median [min-max] over the sessions, stable cells, smallest ratio over the dense thread counts |
-| `manifest.json`, `EXIT`, `steps.tsv`, `*.log`, `topology.txt` | status, exit code, duration and code of each step, logs, machine; the source is recorded as the hashes of `python -m hffn.provenance` |
-
-**What disqualifies a run.** A failed step (`status: failed`) or a step exceeding its cap (`EXIT=124`, `status: partial`):
-no performance table is then written. A gap to the float64 oracle above 2e-5 fails the step concerned. A fraction of
-time stolen by the hypervisor (`cpu_steal_fraction` of the manifest) above 0.5 % makes the times suspect: it is
-reported with the results.
-
-**Launch** (in `tmux`, to survive an SSH cut):
+The every-export check runs on the real exports, on Linux x86_64 with AVX2 and FMA, without timing:
 
 ```bash
-bench/vm_setup.sh && . .venv/bin/activate     # once: g++, venv, numpy, scipy, pytest, torch CPU
-bench/campaign.sh check                        # compilation, tests, parity
-bench/campaign.sh smoke                        # each step once, reduced arguments
-bench/campaign.sh run <tag>                    # the campaign, about 20 min on 8 cores
+python -B coverage.py guard                     # refuses a machine or interpreter that cannot serve the check
+HFFN_ASSETS=<assets> python -B check_exports.py --out <folder> [--scope full|sampled]
 ```
 
-`smoke` never triggers `run`. An existing results folder is never rewritten.
+`--scope sampled` covers layers 0, `L // 2` and `L - 1` of every export, `full` every layer. Nothing is read outside
+`HFFN_ASSETS` (or `--assets`), which holds `pythia/exports/`. The gates are those of the layer level of the accuracy
+rules of the check; a failure is a result, reported as such, and nothing in a gate
+is calibrated on a result.
 
-**Limits of the tool.**
+The referee of both gates (the oracle, the bound and the exact result) is computed as float64 matrix products over the
+layer's values scattered into `W_up` and `W_down` (`rounding_bound.Float64Layer`, `exact_structure.expected`). These
+matrices belong to the check alone, like the dense float32 control's; no HFFN path builds or reads them.
 
-- The inputs `x` and the buffers of `dense_numpy` keep numpy's 16-byte alignment; PyTorch aligns its tensors on
-  64 bytes, like the HFFN work buffers. The effect on `dense_numpy` is not measured.
-- The sessions at 4 and 1 dense thread are single: their ratio has no interval.
+- **Gate 1, per-output rounding bound, real values** (`rounding_bound.py`). Every output of every token satisfies
+  `|y_kernel - y_oracle| <= bound`, with `y_oracle` the float64 oracle `rounding_bound.Float64Layer.forward`, a second
+  implementation of the equation of `hffn_ffn_layers.reference.forward`, held against it by
+  `tests/test_rounding_bound.py`. The bound is computed in float64 for any summation order, with or without FMA
+  contraction:
+  - `gamma_k` on the up and down inner products, bias counted, with `u = 2^-24 + 2^-53`;
+  - the up error carried through GELU by its Lipschitz constant 1.13;
+  - GELU's own error from the 4-ulp maximum glibc documents for x86_64 libmvec (manual section 19.7);
+  - `2^-125` per operation for flush-to-zero.
+- **Gate 2, exact structure, substituted values** (`exact_structure.py`). The kernel is built on each layer's own
+  support with up weights 1, up biases in {8..15}, down weights +-1, down biases in {-3..3} and inputs in {1, 2}. Every
+  `z` is an integer >= 8, so GELU returns it, and every partial sum stays below `2^24`, a condition checked per layer.
+  The output must equal the exact result bit for bit. A missing or misplaced down slot moves an output by >= 8, a
+  missing up slot by >= 1.
+- **Positive controls, gating.** On layers 0, `L // 2` and `L - 1` of every export, at `N = 1` (`decode`) and `N = 8`
+  (`baseline`, `dual`), a fault injected into a copy of the layer must be detected: the down slot of largest
+  `|w| max|h|` zeroed (gate 1), one down slot and one up slot zeroed, drawn from a seed (gate 2). The gate 1 `up` fault
+  is recorded as a diagnostic: the bound sees it for certain on 55 of 108 cases only (estimated before the run).
+- **Diagnostics, ungated.** Per row: the relative error, error/bound, the bound (minimum, median, at the largest error),
+  the former `2e-5` constant and whether it held, and the float32 dense control's own distance
+  (`hffn_ffn_layers.dense.DenseTorch`) with its error/bound.
+- **Batch sizes: 1, 7, 8, 97, 128** (the decode route, a lane tail, the first tile, 96 + 1 and 96 + 32 across the tile
+  edge, and the largest block).
+- **Coverage fixed before the loops.** The layer folders must be `layer0` .. `layer{L-1}`, with L = 6, 12, 24 for
+  `pythia70m`, `pythia160m`, `pythia410m`. Rows (2,268 full, 486 sampled) and controls are written into `manifest.json`
+  before the first export is read. A shorter run or a different layout fails; a run off the defaults is a `subset`
+  coverage and says so.
+- **Exit.** `0` requires complete coverage, no failed row, every gating control detected and the final line
+  `check_exports: PASSED`.
+- **Record.** `<out>/` holds `rows.jsonl`, `controls.jsonl`, `provenance.json` and `manifest.json`.
+- **Machine guard.** `coverage.py guard` requires Linux, `x86_64`, `avx2` and `fma` in `/proc/cpuinfo`; with
+  `--envs-root` (or `HFFN_ENVS_ROOT`) it also requires the interpreter to live under that folder.
+
+**Outcome** (measured; full check of the files of this version, tower, 2026-12-16, 9.2 min, one process, turbo off):
+2,268 of 2,268 rows pass both gates, 0 output off in gate 2, 486 of 486 gating controls detected, error/bound median
+2.4e-4 [1.9e-5-9.5e-3] (`decode` 7.1e-5, `baseline` 1.6e-4, `dual` 4.7e-4, medians). Under the former constant `2e-5`
+the same exports gave 203 rows over (`dual` 186, `baseline` 17), a summation-order effect on outputs of scale up to
+about 85. This publication does not rerun the check: it is a prerequisite of the version, bound by the digest in
+`runtime/RESULTS.md`.
+
+## Measurement
+
+This version ships no timing script. The figures of `runtime/RESULTS.md` and of the `RESULTS.md` of this leaf were
+produced by a bench that is not distributed: they can be read here, not regenerated from this tree. Whatever is measured
+again must follow the protocol stated in `runtime/RESULTS.md` (arms, copy control, stop rule, noise band, memory
+reading); a timing of this leaf that does not follow it is not comparable with those figures.
+
+Measurement notes (each corrects an observed bias):
+
+- Compare two kernel variants on the time measured inside the kernel, without the Python/ctypes overhead. Compare HFFN
+  with dense in wall time, with the same Python entry point.
+- Never interleave, call by call, methods that wait actively (HFFN pool, OpenMP, OpenBLAS): alternate by blocks, with a
+  pause between blocks, including after the parity check that precedes the first block.
+- Warm each block up for a duration (5 ms at least), not only a number of calls: after a pause, all methods run about
+  twice as slowly for 1 to 2 ms.
+- Align the work buffers: with numpy's alignment, two instances of the same kernel differed by 0.93 to 1.22 depending on
+  the buffer address. An A/A test (two identical copies) must return a ratio close to 1 before any comparison.
+- Fix the glibc `mmap` threshold for memory measurements.
+- `torch.compile`: the recompilation limit is raised, otherwise PyTorch silently falls back to eager mode after 8 batch
+  sizes.
 - `-mavx2 -mfma` is the reference configuration. `-march=native` (AVX-512) is not part of it.
 
 ## Results

@@ -30,6 +30,9 @@ ASSETS = Path(os.environ["HFFN_ASSETS"])
 EXPORTS = Path(os.environ["HFFN_EXPORTS"]) if "HFFN_EXPORTS" in os.environ else ASSETS / "pythia/exports"
 MODELS = ("pythia70m", "pythia410m")
 NS = (128, 2100)
+# Elements of one float64 temporary of an `oracle_gpu` token chunk (128 MiB): the chunk is the tokens whose activations
+# (`tokens x max(d_ff, d_model)`) fit; every real export at N = 2100 is one chunk (2100 x 4096 at 410M).
+ORACLE_ELEMENTS = 1 << 24
 
 
 def timed(owner, name: str) -> None:
@@ -48,12 +51,27 @@ def timed(owner, name: str) -> None:
 _EDGES: dict = {}
 
 
-def oracle_gpu(layer, x, gy, params=None, device="cuda"):
-    """`train_step.oracle` unchanged in its equations (direct float64 equations on the compact support), run on the GPU.
+def oracle_tokens(layer) -> int:
+    """Tokens per chunk of `oracle_gpu`: `tokens x max(d_ff, d_model) <= ORACLE_ELEMENTS`."""
+    return max(1, ORACLE_ELEMENTS // max(int(layer.d_ff), int(layer.d_model), 1))
 
-    Run on the GPU because the CPU oracle is minutes per call at N = 2100 on a 410M layer. Inputs and result stay CPU
-    tensors, so that the gates (masks, indexing) are untouched. `index_add_` on CUDA accumulates float64 with atomics: the
-    order differs from the CPU oracle at the 1e-16 level, far below the float32 distances that the gates measure."""
+
+def scatter(values, rows, columns, shape):
+    """The float64 matrix of `shape` holding `values` at `(rows, columns)`, zeros off the support; a slot repeated in the
+    support is summed, as the compact sum counts it twice. The oracle's array only (the dense references)."""
+    return torch.zeros(shape, dtype=values.dtype, device=values.device).index_put_((rows, columns), values, accumulate=True)
+
+
+def oracle_gpu(layer, x, gy, params=None, device="cuda", chunk=None):
+    """`train_step.oracle`'s direct equations in float64, as matrix products over the layer's values scattered into the
+    activation space, run on the GPU.
+
+    `W_up[d_ff, d_model]` and `W_down[d_model, d_ff]` hold the compact values at their support (`scatter`): `z = x W_up^T +
+    b_up`, `y = gelu(z) W_down^T + b_down`, `dh = gy W_down`, `gz = dh gelu'(z)`, `gx = gz W_up`; the gradient of an active
+    slot is the entry of `gy^T h` (down) or `gz^T x` (up) at the slot. The same sums as the compact walk, in another
+    float64 order (about 1e-16 relative per sum, far below the float32 distances the gates measure). Inputs and result
+    stay CPU tensors, so that the gates (masks, indexing) are untouched. The token chunk is `oracle_tokens(layer)` unless
+    ``chunk`` is given; the chunking leaves every equation unchanged."""
     f64, ts = torch.float64, check.ts
     p = params or {"up_val": torch.from_numpy(layer.up_val), "b_up": torch.from_numpy(layer.b_up),
                    "down_val": torch.from_numpy(layer.down_val), "b_down": torch.from_numpy(layer.b_down)}
@@ -61,38 +79,50 @@ def oracle_gpu(layer, x, gy, params=None, device="cuda"):
     if id(layer) not in _EDGES or _EDGES[id(layer)][0] is not layer:   # the layer is kept alive so that its id is not reused (session J crash)
         _EDGES[id(layer)] = (layer, tuple(t.to(device) for t in ts.hidden_major_edges(layer)))
     up_hidden, up_input, down_hidden, down_output = _EDGES[id(layer)][1]
+    d_ff, d_model = int(layer.d_ff), int(layer.d_model)
+    w_up = scatter(p["up_val"], up_hidden, up_input, (d_ff, d_model))
+    w_down = scatter(p["down_val"], down_output, down_hidden, (d_model, d_ff))
     n = x.shape[0]
-    out = {"y": torch.empty(n, layer.d_model, dtype=f64, device=device), "gz": torch.empty(layer.d_ff, n, dtype=f64, device=device),
-           "gx": torch.empty(n, layer.d_model, dtype=f64, device=device),
-           "g_up": torch.zeros_like(p["up_val"]), "g_down": torch.zeros_like(p["down_val"]),
-           "gb_up": torch.zeros(layer.d_ff, dtype=f64, device=device), "gb_down": gy.to(device=device, dtype=f64).sum(0)}
-    for lo in range(0, n, ts.ORACLE_TOKENS):
-        hi = min(n, lo + ts.ORACLE_TOKENS)
+    out = {"y": torch.empty(n, d_model, dtype=f64, device=device), "gz": torch.empty(d_ff, n, dtype=f64, device=device),
+           "gx": torch.empty(n, d_model, dtype=f64, device=device),
+           "gb_up": torch.zeros(d_ff, dtype=f64, device=device), "gb_down": gy.to(device=device, dtype=f64).sum(0)}
+    g_up = torch.zeros(d_ff, d_model, dtype=f64, device=device)
+    g_down = torch.zeros(d_model, d_ff, dtype=f64, device=device)
+    step = chunk or oracle_tokens(layer)
+    for lo in range(0, n, step):
+        hi = min(n, lo + step)
         xc, gc = x[lo:hi].to(device=device, dtype=f64), gy[lo:hi].to(device=device, dtype=f64)
-        z = p["b_up"].expand(hi - lo, -1).clone().index_add_(1, up_hidden, xc[:, up_input] * p["up_val"])
+        z = xc @ w_up.T + p["b_up"]
         h = ts._gelu(z)
-        out["y"][lo:hi] = p["b_down"].expand(hi - lo, -1).clone().index_add_(1, down_output, h[:, down_hidden] * p["down_val"])
-        out["g_down"] += (gc[:, down_output] * h[:, down_hidden]).sum(0)
-        dh = torch.zeros(hi - lo, layer.d_ff, dtype=f64, device=device).index_add_(1, down_hidden, gc[:, down_output] * p["down_val"])
-        gz = dh * ts._dgelu(z)
+        out["y"][lo:hi] = h @ w_down.T + p["b_down"]
+        g_down += gc.T @ h
+        gz = (gc @ w_down) * ts._dgelu(z)
         out["gz"][:, lo:hi] = gz.T
         out["gb_up"] += gz.sum(0)
-        out["g_up"] += (gz[:, up_hidden] * xc[:, up_input]).sum(0)
-        out["gx"][lo:hi] = torch.zeros(hi - lo, layer.d_model, dtype=f64, device=device).index_add_(1, up_input, gz[:, up_hidden] * p["up_val"])
+        g_up += gz.T @ xc
+        out["gx"][lo:hi] = gz @ w_up
+    out["g_up"] = g_up[up_hidden, up_input]
+    out["g_down"] = g_down[down_output, down_hidden]
     return {k: v.cpu() for k, v in out.items()}
 
 
 def equivalence(n: int = 300) -> bool:
-    """Step 1 of the session: `oracle_gpu` against the CPU `train_step.oracle` on the synthetic test layer (max abs difference per group)."""
+    """Step 1 of the session: `oracle_gpu` against the CPU `train_step.oracle` on the synthetic test layer (max abs difference per group),
+    at its own chunk and at a 7-token chunk (the reduced chunk of the dense real exports)."""
     ts = check.ts
     layer, case = layers.load(check.LAYER)
     x = torch.from_numpy(layers.make_input(case, n))
     gy = ts.make_gy(case, n, 0)
-    a, b = ts.oracle(layer, x, gy), oracle_gpu(layer, x, gy)
-    diff = {k: float((a[k] - b[k]).abs().max()) for k in ts.GROUPS}
+    a = ts.oracle(layer, x, gy)
     scale = {k: float(a[k].abs().max()) for k in ts.GROUPS}
-    ok = all(diff[k] <= 1e-12 * max(scale[k], 1.0) for k in ts.GROUPS)
-    print(json.dumps({"oracle_equivalence": {"layer": check.LAYER, "n": n, "max_abs_diff": diff, "max_abs_value": scale, "pass": ok}}), flush=True)
+    ok = True
+    for chunk in (None, 7):
+        b = oracle_gpu(layer, x, gy, chunk=chunk)
+        diff = {k: float((a[k] - b[k]).abs().max()) for k in ts.GROUPS}
+        passed = all(diff[k] <= 1e-12 * max(scale[k], 1.0) for k in ts.GROUPS)
+        ok &= passed
+        print(json.dumps({"oracle_equivalence": {"layer": check.LAYER, "n": n, "chunk": chunk or oracle_tokens(layer),
+                                                 "max_abs_diff": diff, "max_abs_value": scale, "pass": passed}}), flush=True)
     return ok
 
 

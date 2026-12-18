@@ -30,6 +30,47 @@ struct HffnTrainContext {
   // Caller-managed correction mode, declared last: set once by enable_caller_managed_step, never
   // cleared. scalars_ready is cleared by begin() and set by set_update_scalars(); it is read only in that mode.
   bool caller_managed_step = false, scalars_ready = false;
+  //  declared last so that no member of the hot path changes its offset: the buffers this
+  // context created itself (weak references) and the buffer of the test switch.
+  NativeLedger native_ledger;
+  id<MTLBuffer> test_extra = nil;
+  //  declared last so that no member of the hot path changes its offset. A bound-gradient context
+  // owns no flat gradient pool (buffer(@"flat_gb") is a four-byte placeholder); the caller's buffer is the destination of the
+  // compact gradients of each backward call. bound_slots[k] lists the entries of the backward rows of micro-batch k
+  // that name the placeholder (row, index in the row, byte offset inside the pool); arm_bound_gradients builds them once. The rows
+  // stay immutable: a bound backward overrides those entries at encoding time (BoundFill), so no object is created per call.
+  struct BoundSlot { NSUInteger row, index; NSUInteger base; };
+  std::vector<BoundOverride> bound_overrides;  // sized once by arm_bound_gradients, overwritten in place by every bound backward
+  bool bound_gradients = false, bound_armed = false, test_skip_fill = false;  // test_skip_fill: gates only (a skipped fill)
+  id<MTLFence> bound_fence = nil;
+  std::vector<std::vector<BoundSlot>> bound_slots;
+  void refuse_bound(const char *what) const {
+    if (bound_gradients) throw std::invalid_argument(std::string(what) + " is not available on a bound-gradient context");
+  }
+  //  declared after the members above so that no member changes its offset. A bound-input optimizer
+  // context owns no flat gradient pool (buffer(@"flat_gb") is a four-byte placeholder); the gradient the update reads is the
+  // caller's buffer, bound per call. bound_input_slots lists the entries of the update row that name the placeholder (row, index,
+  // byte offset inside the pool); arm_bound_input records them once. The row stays immutable: a bound update overrides those entries
+  // at encoding time through the BoundFill of the bound-gradient mode (no fill), with the shared storage bound_overrides (a
+  // bound-gradient context and a bound-input context are mutually exclusive: the first refuses --optimizer-only, the second is it).
+  std::vector<BoundSlot> bound_input_slots;
+  bool bound_input = false, bound_input_armed = false;
+  void refuse_bound_input(const char *what) const {
+    if (bound_input) throw std::invalid_argument(std::string(what) + " is not available on a bound-input optimizer context");
+  }
+  // The saved-forward mode, declared last so that no member above changes its offset. The
+  // saved-forward mode IS the bound-gradients mode (the existing "--bound-gradients" creation flag, no new switch): on a bound
+  // context buffer(@"zb") and buffer(@"hb") are two four-byte placeholders, the forward recompute is refused, and each bound
+  // backward reads the caller's z and h (the Torch forward's z and act of the same layer-call, feature-major [hidden, N] float32,
+  // read-only here) through the late-binding overrides of the bound-gradient mode. saved_z_slots[k] / saved_h_slots[k] list the
+  // backward-row entries of micro-batch k that name each placeholder (row, index, byte offset); arm_bound_gradients records them
+  // once. A saved backward writes them after the gradient entries of the same bound_overrides array and points them back at the
+  // placeholders before it returns, so no caller handle stays in the context between two calls. An unbound context is
+  // byte-for-byte as the unmodified route: real z / h buffers, forward recompute and z / h views available.
+  std::vector<std::vector<BoundSlot>> saved_z_slots, saved_h_slots;
+  void refuse_saved(const char *what) const {
+    if (bound_gradients) throw std::invalid_argument(std::string(what) + " is not available on a bound (saved-forward) context");
+  }
 
   id<MTLBuffer> buffer(NSString *name) const { return buffers[name]; }
   float *part(id<MTLBuffer> const *group, unsigned i) const {
@@ -111,9 +152,10 @@ struct HffnTrainContext {
     micro_forward_bindings = [all_forward copy];
     micro_backward_bindings = [all_backward copy];
   }
-  double execute(NSArray *ps, NSArray *bs, NSArray *gs, uint32_t repeats = 1) {
+  double execute(NSArray *ps, NSArray *bs, NSArray *gs, uint32_t repeats = 1, const BoundFill *fill = nullptr,
+                 void *external = nullptr, void **created = nullptr, bool flush = true) {
     if (state == State::failed) throw std::runtime_error("context failed; reconstruct it");
-    try { return run(queue, ps, bs, gs, repeats, *diagnostics); }
+    try { return run(queue, ps, bs, gs, repeats, *diagnostics, fill, external, created, flush); }
     catch (...) { state = State::failed; throw; }
   }
   void begin() {
@@ -156,6 +198,7 @@ struct HffnTrainContext {
     caller_managed_step = true;
   }
   double accumulate(uint32_t k) {
+    refuse_bound("accumulate");
     if (state != State::accumulating || k != next_micro || k >= config.accum_steps)
       throw std::invalid_argument("invalid accumulation order");
     double result = execute(verify_ps, micro_bindings[k], verify_gs);
@@ -168,6 +211,8 @@ struct HffnTrainContext {
     begin();
   }
   void restore_optimizer(const float *m, const float *v, uint64_t count, uint32_t step) {
+    // a bound-gradient context holds no moment storage to restore into.
+    refuse_bound("restore_optimizer");
     if (state != State::ready) throw std::invalid_argument("restore requires ready context");
     if (!m || !v || count != total) throw std::invalid_argument("invalid optimizer state spans");
     const uint64_t bytes = count * sizeof(float);
@@ -197,10 +242,12 @@ struct HffnTrainContext {
   }
   // Caller supplies every compact gradient after begin; use the existing update pipeline.
   void staged_optimizer_begin() {
+    refuse_bound("optimizer-only begin");
     staged_begin();
     next_micro = config.accum_steps;
   }
   double staged_forward(uint32_t k) {
+    refuse_saved("the forward recompute");  // on a bound context the z / h are placeholders that no stage writes
     if (state != State::accumulating || k != next_micro || k >= config.accum_steps)
       throw std::invalid_argument("invalid staged forward order");
     double result = execute(forward_ps, micro_forward_bindings[k], forward_gs);
@@ -208,6 +255,7 @@ struct HffnTrainContext {
     return result;
   }
   double staged_backward(uint32_t k) {
+    refuse_bound("the unbound backward");
     if (state != State::forward_ready || k != next_micro || k >= config.accum_steps)
       throw std::invalid_argument("invalid staged backward order");
     double result = execute(backward_ps, micro_backward_bindings[k], backward_gs);
@@ -216,6 +264,8 @@ struct HffnTrainContext {
     return result;
   }
   double update() {
+    refuse_bound("update");
+    refuse_bound_input("update");
     if (state != State::accumulating || next_micro != config.accum_steps)
       throw std::invalid_argument("incomplete gradient accumulation");
     if (caller_managed_step && !scalars_ready)
@@ -228,6 +278,7 @@ struct HffnTrainContext {
     return result;
   }
   double step() {
+    refuse_bound("step");
     if (caller_managed_step) throw std::invalid_argument("caller-managed step mode requires the staged entries");
     begin();
     if (config.accum_steps == 1) {
@@ -244,6 +295,8 @@ struct HffnTrainContext {
   // clears exactly the pool counts (host memset on the Shared pool, valid because the stages are synchronous) and returns to
   // `ready` without counting a native update.
   void clear_gradients() {
+    refuse_bound("clear_gradients");
+    refuse_bound_input("clear_gradients");
     if (state == State::ready) throw std::invalid_argument("nothing to clear");
     if (state != State::accumulating || next_micro != config.accum_steps)
       throw std::invalid_argument("incomplete gradient accumulation");
@@ -252,6 +305,228 @@ struct HffnTrainContext {
         throw std::invalid_argument("private gradient pool is not covered");
     for (unsigned i = 0; i < 4; ++i) std::memset(part(gradients, i), 0, counts[i] * sizeof(float));
     state = State::ready;
+  }
+  // Cold, once, in state ready: records the entries of the update row that name the placeholder. Fail
+  // closed: an update row with no such entry would read nothing. The row is not changed.
+  void arm_bound_input() {
+    if (!bound_input) throw std::invalid_argument("not a bound-input optimizer context");
+    if (state != State::ready || bound_input_armed) throw std::invalid_argument("arming requires a fresh ready context");
+    id<MTLBuffer> placeholder = buffer(@"flat_gb");
+    std::vector<BoundSlot> slots;
+    for (NSUInteger r = 0; r < update_bs.count; ++r) {
+      NSArray *row = update_bs[r];
+      for (NSUInteger i = 0; i < row.count; ++i) {
+        id entry = row[i];
+        if ([entry isKindOfClass:[NSValue class]]) {
+          BufferBinding original;
+          [(NSValue *)entry getValue:&original];
+          if ((__bridge id<MTLBuffer>)original.buffer == placeholder) slots.push_back({r, i, original.offset});
+        } else if (entry == placeholder) {
+          throw std::logic_error("placeholder bound without an offset");
+        }
+      }
+    }
+    if (slots.empty()) throw std::runtime_error("no update row reads the gradient pool");
+    bound_overrides.assign(slots.size(), BoundOverride{0, 0, BufferBinding{nullptr, 0}});
+    bound_input_slots = std::move(slots);
+    bound_input_armed = true;
+  }
+  // The compact AdamW update reading its gradient (the whole pool, `total` floats in the order up, down, bup, bdown) from `src` at
+  // `byte_offset`, instead of the native pool. Same sequence, scalars and counters as update(); the kernel zeroes the gradient it consumes, in `src` (README O6).
+  // the stream mode of the update. The default triple reproduces the base exactly: one command
+  // buffer created, committed and waited inside this call. With `flush == false` the call encodes into `external` (or
+  // into the buffer it creates and returns through `created`) and returns without committing; the step's last call
+  // commits and waits. The counter, the state machine and the kernels are unchanged.
+  double staged_update_bound(id<MTLBuffer> src, uint64_t byte_offset, uint64_t count,
+                             void *external = nullptr, void **created = nullptr, bool flush = true) {
+    if (!bound_input || !bound_input_armed)
+      throw std::invalid_argument("bound update requires an armed bound-input optimizer context");
+    if (state != State::accumulating || next_micro != config.accum_steps)
+      throw std::invalid_argument("incomplete gradient accumulation");
+    if (caller_managed_step && !scalars_ready)
+      throw std::invalid_argument("caller-managed step: update scalars not supplied for this update");
+    if (!src || src.device != queue.device) throw std::invalid_argument("gradient source is null or on another device");
+    if (count != total) throw std::invalid_argument("gradient source must hold the whole compact pool");
+    const uint64_t bytes = uint64_t(count) * sizeof(float);
+    if (byte_offset % sizeof(float) || byte_offset > src.length || bytes > src.length - byte_offset)
+      throw std::invalid_argument("invalid gradient source extent");
+    if (src == buffer(@"flat_gb")) throw std::invalid_argument("gradient source is the native placeholder");
+    // No overlap with the parameter pool the update writes.
+    if (external_parameters) {
+      const uint64_t other_offset = external_parameter_offset * sizeof(float), other_bytes = uint64_t(total) * sizeof(float);
+      bool clash;
+      if (external_parameters == src) clash = byte_offset < other_offset + other_bytes && other_offset < byte_offset + bytes;
+      else if (external_parameters.storageMode == MTLStorageModePrivate || src.storageMode == MTLStorageModePrivate) clash = false;
+      else {
+        const uintptr_t lo = uintptr_t(src.contents) + byte_offset, olo = uintptr_t(external_parameters.contents) + other_offset;
+        clash = lo < olo + other_bytes && olo < lo + bytes;
+      }
+      if (clash) throw std::invalid_argument("gradient source overlaps the parameter pool");
+    }
+    // Late bind: the gradient entry of the update row is overridden at encoding time (no object is created). The BoundFill carries
+    // no fill (zero == false): run() then encodes no blit and waits on no fence; only the overrides apply.
+    for (size_t i = 0; i < bound_input_slots.size(); ++i)
+      bound_overrides[i] = BoundOverride{bound_input_slots[i].row, bound_input_slots[i].index,
+                                         BufferBinding{(__bridge void *)src, NSUInteger(byte_offset) + bound_input_slots[i].base}};
+    const BoundFill fill{nil, 0, 0, nil, bound_overrides.data(), bound_input_slots.size(), false};
+    const double result = execute(update_ps, update_bs, update_gs, 1, &fill, external, created, flush);
+    // Caller-managed mode: the native counter is diagnostic only and saturates at UINT32_MAX.
+    completed += completed != UINT32_MAX;
+    state = State::ready;
+    return result;
+  }
+  // Cold, once, in state ready, after bind_activations (that entry rebuilds the tables): records the entries of every backward row
+  // of every micro-batch that name the placeholder. Fail closed: a micro-batch with no such entry would give a backward that
+  // writes nowhere. The rows are not changed.
+  void arm_bound_gradients() {
+    if (!bound_gradients) throw std::invalid_argument("not a bound-gradient context");
+    if (state != State::ready || bound_armed) throw std::invalid_argument("arming requires a fresh ready context");
+    id<MTLBuffer> placeholder = buffer(@"flat_gb");
+    std::vector<std::vector<BoundSlot>> slots(micro_backward_bindings.count);
+    // on a bound (saved-forward) context, the entries naming the z / h
+    // placeholders are recorded in the same pass; an unbound context records none (byte-for-byte as the unmodified route).
+    id<MTLBuffer> z_placeholder = bound_gradients ? buffer(@"zb") : nil,
+                 h_placeholder = bound_gradients ? buffer(@"hb") : nil;
+    std::vector<std::vector<BoundSlot>> z_slots(bound_gradients ? micro_backward_bindings.count : 0),
+                                        h_slots(bound_gradients ? micro_backward_bindings.count : 0);
+    size_t most = 0;
+    for (NSUInteger k = 0; k < micro_backward_bindings.count; ++k) {
+      NSArray *table = micro_backward_bindings[k];
+      for (NSUInteger r = 0; r < table.count; ++r) {
+        NSArray *row = table[r];
+        for (NSUInteger i = 0; i < row.count; ++i) {
+          id entry = row[i];
+          if ([entry isKindOfClass:[NSValue class]]) {
+            BufferBinding original;
+            [(NSValue *)entry getValue:&original];
+            if ((__bridge id<MTLBuffer>)original.buffer == placeholder) slots[k].push_back({r, i, original.offset});
+            else if (z_placeholder && (__bridge id<MTLBuffer>)original.buffer == z_placeholder) z_slots[k].push_back({r, i, original.offset});
+            else if (h_placeholder && (__bridge id<MTLBuffer>)original.buffer == h_placeholder) h_slots[k].push_back({r, i, original.offset});
+          } else if (entry == placeholder) {
+            throw std::logic_error("placeholder bound without an offset");
+          } else if (z_placeholder && entry == z_placeholder) {
+            z_slots[k].push_back({r, i, 0});
+          } else if (h_placeholder && entry == h_placeholder) {
+            h_slots[k].push_back({r, i, 0});
+          }
+        }
+      }
+      if (slots[k].empty()) throw std::runtime_error("no backward row reads the gradient pool");
+      if (bound_gradients) {
+        // Fail closed: a saved-forward backward that reads no z (or no h) would leave a placeholder where a kernel expects it.
+        if (z_slots[k].empty() || h_slots[k].empty())
+          throw std::runtime_error("no backward row reads z or h on a saved-forward context");
+        most = std::max(most, slots[k].size() + z_slots[k].size() + h_slots[k].size());
+      } else {
+        most = std::max(most, slots[k].size());
+      }
+    }
+    bound_overrides.assign(most, BoundOverride{0, 0, BufferBinding{nullptr, 0}});
+    bound_slots = std::move(slots);
+    if (bound_gradients) { saved_z_slots = std::move(z_slots); saved_h_slots = std::move(h_slots); }
+    bound_armed = true;
+  }
+  // The backward of micro-batch k writing its compact gradients (the whole pool, `total` floats in the order up, down, bup,
+  // bdown) into `dest` at `byte_offset`. The destination is zero filled first, in the same command buffer (reduce_flat_partials
+  // accumulates into it, as it does into the native pool the former path cleared after each call). Afterwards the context is
+  // ready: nothing is left to clear, the destination is the caller's.
+  // the saved backward of a bound (saved-forward) context. With `z` and `h`, the
+  // backward of micro-batch k follows staged_begin directly (no forward stage) and reads z / h at those byte offsets of the
+  // caller's buffers, [hidden, N] float32 each, read-only. There is no 4-argument bound backward: a bound context has
+  // the saved route only.
+  double staged_backward_saved(uint32_t k, id<MTLBuffer> dest, uint64_t byte_offset, uint64_t count,
+                               id<MTLBuffer> z, uint64_t z_offset, id<MTLBuffer> h, uint64_t h_offset) {
+    if (!bound_gradients || !bound_armed) throw std::invalid_argument("the saved backward requires an armed bound-gradient context");
+    if (state != State::accumulating || k != next_micro || k >= config.accum_steps)
+      throw std::invalid_argument("invalid staged backward order");
+    if (!dest || dest.device != queue.device) throw std::invalid_argument("gradient destination is null or on another device");
+    if (count != total) throw std::invalid_argument("gradient destination must hold the whole compact pool");
+    const uint64_t bytes = uint64_t(count) * sizeof(float);
+    if (byte_offset % sizeof(float) || byte_offset > dest.length || bytes > dest.length - byte_offset)
+      throw std::invalid_argument("invalid gradient destination extent");
+    if (dest == buffer(@"flat_gb")) throw std::invalid_argument("gradient destination is the native placeholder");
+    // No overlap with any buffer the context reads or writes by another route: the parameter pool, the bound x / gy / gx.
+    auto overlaps = [&](id<MTLBuffer> other, uint64_t other_offset, uint64_t other_bytes) {
+      if (!other) return false;
+      if (other == dest) return byte_offset < other_offset + other_bytes && other_offset < byte_offset + bytes;
+      if (other.storageMode == MTLStorageModePrivate || dest.storageMode == MTLStorageModePrivate) return false;
+      const uintptr_t lo = uintptr_t(dest.contents) + byte_offset, olo = uintptr_t(other.contents) + other_offset;
+      return lo < olo + other_bytes && olo < lo + bytes;
+    };
+    bool clash = overlaps(external_parameters, external_parameter_offset * sizeof(float), uint64_t(total) * sizeof(float));
+    for (size_t i = 0; i < external_x.count && !clash; ++i)
+      clash = overlaps(external_x[i], external_x_offsets[i], [buffers[@"x_micro"][i] length]);
+    for (size_t i = 0; i < external_gy.count && !clash; ++i)
+      clash = overlaps(external_gy[i], external_gy_offsets[i], [buffers[@"gy_micro"][i] length]);
+    if (!clash && external_gx) clash = overlaps(external_gx, external_gx_offset, buffer(@"gxb").length);
+    if (clash) throw std::invalid_argument("gradient destination overlaps another bound range");
+    // the caller's z and h. Each must lie inside its buffer at a 4-byte aligned offset over
+    // the whole [hidden, N] extent (the owner sees the Metal buffer, not the tensor: the caller checks the tensor's shape), be neither
+    // native placeholder nor a buffer the backward writes, and overlap no range the call writes or reads by another route, nor each
+    // other. Two distinct Private objects over one allocation cannot be compared (the limit stated by bind_activations).
+    const uint64_t activation_bytes = uint64_t(config.hidden) * config.n * sizeof(float);
+    {
+      if (!z || !h) throw std::invalid_argument("a saved-forward backward needs both z and h");
+      auto meet = [](id<MTLBuffer> a, uint64_t ao, uint64_t ab, id<MTLBuffer> b, uint64_t bo, uint64_t bb) {
+        if (!a || !b) return false;
+        if (a == b) return ao < bo + bb && bo < ao + ab;
+        if (a.storageMode == MTLStorageModePrivate || b.storageMode == MTLStorageModePrivate) return false;
+        const uintptr_t alo = uintptr_t(a.contents) + ao, blo = uintptr_t(b.contents) + bo;
+        return alo < blo + bb && blo < alo + ab;
+      };
+      id<MTLBuffer> sources[2] = {z, h};
+      const uint64_t source_offsets[2] = {z_offset, h_offset};
+      for (unsigned s = 0; s < 2; ++s) {
+        id<MTLBuffer> b = sources[s];
+        const uint64_t o = source_offsets[s];
+        if (b.device != queue.device) throw std::invalid_argument("z or h is on another device");
+        if (o % sizeof(float) || o > b.length || activation_bytes > b.length - o) throw std::invalid_argument("invalid z or h extent");
+        if (b == buffer(@"zb") || b == buffer(@"hb") || b == buffer(@"gzb") || b == buffer(@"owner_partial_b") || b == buffer(@"flat_gb"))
+          throw std::invalid_argument("z or h is a native context buffer");
+        bool hit = meet(b, o, activation_bytes, dest, byte_offset, bytes) ||
+                   meet(b, o, activation_bytes, external_parameters, external_parameter_offset * sizeof(float),
+                        uint64_t(total) * sizeof(float)) ||
+                   (external_gx && meet(b, o, activation_bytes, external_gx, external_gx_offset, buffer(@"gxb").length));
+        for (size_t i = 0; i < external_x.count && !hit; ++i)
+          hit = meet(b, o, activation_bytes, external_x[i], external_x_offsets[i], [buffers[@"x_micro"][i] length]);
+        for (size_t i = 0; i < external_gy.count && !hit; ++i)
+          hit = meet(b, o, activation_bytes, external_gy[i], external_gy_offsets[i], [buffers[@"gy_micro"][i] length]);
+        if (hit) throw std::invalid_argument("z or h overlaps another bound range");
+      }
+      if (meet(z, z_offset, activation_bytes, h, h_offset, activation_bytes)) throw std::invalid_argument("z and h overlap");
+    }
+    // Late bind: the gradient entries of this micro-batch's rows are overridden at encoding time (no object is created).
+    NSArray *rows = micro_backward_bindings[k];
+    const std::vector<BoundSlot> &slots = bound_slots[k];
+    for (size_t i = 0; i < slots.size(); ++i)
+      bound_overrides[i] = BoundOverride{slots[i].row, slots[i].index,
+                                         BufferBinding{(__bridge void *)dest, NSUInteger(byte_offset) + slots[i].base}};
+    // the z / h entries follow the gradient entries in the same override array (the array
+    // was sized for all of them by arm_bound_gradients). `place` writes them with the caller's buffers, or back with the placeholders.
+    size_t used = slots.size();
+    auto place = [&](id<MTLBuffer> zbuf, uint64_t zoff, id<MTLBuffer> hbuf, uint64_t hoff) {
+      size_t at = slots.size();
+      for (const BoundSlot &s : saved_z_slots[k])
+        bound_overrides[at++] = BoundOverride{s.row, s.index, BufferBinding{(__bridge void *)zbuf, NSUInteger(zoff) + s.base}};
+      for (const BoundSlot &s : saved_h_slots[k])
+        bound_overrides[at++] = BoundOverride{s.row, s.index, BufferBinding{(__bridge void *)hbuf, NSUInteger(hoff) + s.base}};
+      return at;
+    };
+    used = place(z, z_offset, h, h_offset);
+    const BoundFill fill{dest, NSUInteger(byte_offset), NSUInteger(bytes), bound_fence, bound_overrides.data(), used,
+                         !test_skip_fill};
+    double result = 0.0;
+    try {
+      result = execute(backward_ps, rows, backward_gs, 1, &fill);
+    } catch (...) {
+      place(buffer(@"zb"), 0, buffer(@"hb"), 0);
+      throw;
+    }
+    // No caller handle stays in the context after the call: the z / h entries name the placeholders again.
+    place(buffer(@"zb"), 0, buffer(@"hb"), 0);
+    ++next_micro;
+    state = State::ready;
+    return result;
   }
   void bind_flat_parameters(id<MTLBuffer> external, uint64_t byte_offset, uint64_t count) {
     if (state != State::ready || completed || external_parameters)
@@ -319,7 +594,7 @@ struct HffnTrainContext {
         config.binput_separate || config.binput_gup_hidden || config.bdown_gup_fused || config.fdown_group_private ||
         config.fdown_segmented_route || config.fdown_output_tile4 || config.packet_binput_staged ||
         config.packet_binput_staged64 ||
-        config.n >= 8192u)
+        config.n >= 32768u)
       throw std::invalid_argument("activation binding is not qualified with this configuration");
     struct Range { id<MTLBuffer> buffer; uint64_t offset, length; };
     std::vector<Range> ranges;
@@ -409,6 +684,7 @@ struct HffnTrainContext {
     if (gx) { external_gx = gx; external_gx_offset = gx_off; }
   }
   void reset(const float *packed, uint64_t count) {
+    refuse_bound("reset");
     if (state != State::ready) throw std::invalid_argument("reset requires ready context");
     if (!packed || count != total) throw std::invalid_argument("invalid reset parameter count");
     // Metal Private storage is decided by storageMode, never by `contents`: on this machine most Private
@@ -439,6 +715,7 @@ struct HffnTrainContext {
       id<MTLBuffer> staging = [queue.device newBufferWithBytes:packed length:count*sizeof(float)
                                                        options:MTLResourceStorageModeShared];
       if (!staging) throw std::runtime_error("reset staging allocation failed");
+      native_ledger.add(staging);
       id<MTLCommandBuffer> command = [queue commandBuffer];
       if (!command) throw std::runtime_error("reset command buffer creation failed");
       id<MTLBlitCommandEncoder> encoder = [command blitCommandEncoder];
@@ -457,7 +734,8 @@ struct HffnTrainContext {
     size_t at = 0;
     for (unsigned i = 0; i < 4; ++i) {
       if (!private_parameters) std::memcpy(part(parameters, i), packed + at, counts[i] * sizeof(float));
-      std::memset(part(gradients, i), 0, counts[i] * sizeof(float));
+      // bound_input: no native gradient pool exists (the group is a four-byte placeholder), nothing to clear.
+      if (!bound_input) std::memset(part(gradients, i), 0, counts[i] * sizeof(float));
       std::memset(part(first, i), 0, counts[i] * sizeof(float));
       std::memset(part(second, i), 0, counts[i] * sizeof(float));
       at += counts[i];
@@ -466,6 +744,11 @@ struct HffnTrainContext {
   }
   HffnTrainView view(const char *name, uint32_t slot) const {
     if (!name) throw std::invalid_argument("missing view name");
+    if (bound_gradients && !std::strncmp(name, "g_", 2)) throw std::invalid_argument("gradient views are not available on a bound-gradient context");
+    // the moment pools of a bound-gradient context are four-byte placeholders.
+    if (bound_gradients && (!std::strncmp(name, "m_", 2) || !std::strncmp(name, "v_", 2)))
+      throw std::invalid_argument("moment views are not available on a bound-gradient context");
+    if (bound_input && !std::strncmp(name, "g_", 2)) throw std::invalid_argument("gradient views are not available on a bound-input optimizer context");
     id<MTLBuffer> b = nil;
     size_t offset = 0, count = 0;
     const char *names[] = {"up", "down", "bup", "bdown"};
@@ -491,6 +774,7 @@ struct HffnTrainContext {
       const char *views[] = {"z", "h", "y", "gz", "gx"};
       const char *keys[] = {"zb", "hb", "yb", "gzb", "gxb"};
       for (unsigned i = 0; i < 5; ++i) if (!std::strcmp(name, views[i])) {
+        if (i < 2) refuse_saved("the z and h views");  // on a bound context, four-byte placeholders, never written
         b = buffer(@(keys[i])); count = b.length / sizeof(float);
         if (i == 4 && external_gx != nil) { b = external_gx; offset = external_gx_offset; }
         break;

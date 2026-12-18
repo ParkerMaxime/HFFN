@@ -26,7 +26,7 @@ runtime/
   common/pythia/
     hffn_pythia/        shared by the Pythia inference leaves: export.py (reader of the hffn_training_compact_g4_v2
                         exports), model.py (two-arm loader), parity_model.py (end-to-end token check),
-                        bench_request.py (request-level timing harness), assets.py (location of the assets),
+                        assets.py (location of the assets),
                         verify_sources.py, wikitext2_test_tokens.json (prompt tokens: not distributed, generated
                         in place, see "Requirements and assets")
     tools/make_prompt_tokens.py   generates the prompt tokens
@@ -37,8 +37,6 @@ runtime/
                         (`load_pythia`: the shared loader bound to this runtime), build.py (g++ into build/)
       checks/           parity per layer (float64 oracle) and end to end (the shared check with this loader)
       tests/            pytest: the OpenMP build of the kernel against the private-pool build
-      bench/            bench_request.py (adapter of the shared harness), bench.sh, memory.py, campaign.sh,
-                        campaign_manifest.py
       tools/provenance.py   hashes of the sources of a run
       sources/manifest.json hashes of the files this leaf depends on outside its folder
       check.sh          sources, compilation and parity, no timing
@@ -63,7 +61,7 @@ $HFFN_ASSETS/pythia/models/base/pythia70m, pythia160m, pythia410m
 $HFFN_ASSETS/pythia/exports/<model>_sparse<density>_ffn_only/export/layer<k>/...
 ```
 
-`check.sh`, `bench/bench.sh`, `bench/campaign.sh` and `bench/memory.py` read these two folders from `HFFN_ASSETS`
+`check.sh` reads these two folders from `HFFN_ASSETS`
 when they are not given on the command line, and refuse to run when it is not set. The tests of `tests/` need no
 asset and no prompt tokens: they build a synthetic layer from a fixed seed.
 
@@ -144,68 +142,21 @@ the outputs have the same bits for both schedulers and for T = 1, 2, 3, 8 (N = 1
 they are within 2e-5 of a float64 oracle; and, once PyTorch is imported, a single OpenMP runtime is mapped in the
 process after the OpenMP build is loaded.
 
-## Request-level timing harness
+## Measurement
 
-`bench/bench.sh check|smoke|run [<base checkpoints folder> <exports folder>] [--threads T] [--densities 10,50]
-[--sessions N]`, on the x86 machine. The harness is the shared one (`hffn_pythia/bench_request.py`); this leaf gives
-it its loader, its thread count (PyTorch and HFFN run on `--threads` threads of the same OpenMP team, default the
-CPUs of the process, at most 8) and its machine record (load, affinity, stolen CPU time). One fresh process per cell
-(export x shape) holds three models from `load_pythia`: `hffn`, `hffn_copy` (a second HFFN instance, the A/A) and
-`dense`. The three models read one copy of the non-FFN weights (`share_non_ffn`), so that the arms differ by the FFN
-only: two copies of the same weights at different addresses do not run at the same speed on this machine (in a
-diagnostic on batch-1 decode of Pythia-410M, 0.2 to 6.4 % between two HFFN models and 7.0 to 9.3 % between two dense
-models, each with its own copy). Shapes: a prefill of 128 tokens at batch 1 and 4, and 16 cached decode steps after a
-prompt of 32 tokens at batch 1 and 4. A window is a number of consecutive requests, fixed per cell so that a dense window lasts at least
-300 ms; every timed window follows an untimed window of the same arm; the arms run in both orders in every process.
-Gates before timing: the logits of `hffn_copy` are bitwise those of `hffn`, and `hffn` is within 1e-3 of max|logit|
-of `dense`. A run is admissible when at least 95 % of the ratios `hffn_copy/hffn` (one per cell and session) are
-within 1 +- 0.03; only then is `hffn/dense` read. Ratios hold within one execution (shared cloud VM); the
-milliseconds of a report are not to be quoted.
+This version ships no timing script. The figures of `runtime/RESULTS.md` and of the `RESULTS.md` of this leaf were
+produced by a bench that is not distributed: they can be read here, not regenerated from this tree. Whatever is measured
+again must follow the protocol stated in `runtime/RESULTS.md` (arms, copy control, stop rule, noise band, memory
+reading); a timing of this leaf that does not follow it is not comparable with those figures.
 
-## Measurement campaign
-
-`bench/campaign.sh` runs the measurements of this leaf on an 8-core x86 machine, step by step; its results go to
-`results/<tag>/` and a record says whether the ratios can be read. The figures of this version come from a bench that is not distributed (see [`../../../../RESULTS.md`](../../../../RESULTS.md)); the tooling described here is the one of the leaf, kept to run the same kind of measurement again.
-
-**What it measures.** For the exports of the grid (Pythia 70M, 160M, 410M at chosen densities) and the four request
-shapes above, on 8 CPUs with 8 threads for PyTorch and HFFN: the time of a whole request (prefill, or prompt plus 16
-cached decode steps) with the FFNs executed by HFFN, against the same model with the dense iso-support FFNs. It reports
-where HFFN is faster or slower than dense; it sets no speed to reach. It does not measure batch sizes other than 1 and
-4, sequences other than 128 prefill tokens and 32 + 16 decode tokens, other processors, other thread counts for the
-dense arm, other models or training.
-
-**Steps** (`campaign.sh run <tag>`; a step that fails ends the campaign):
-
-| Step | What | Cap |
-|---|---|---|
-| `provenance` | `tools/provenance.py`: hashes of the kernel, of the shared `hffn_pythia` package and of the files of this leaf | 5 min |
-| `tests` | `pytest`: the OpenMP build against the private-pool build | 30 min |
-| `check`, `check_coverage` | `check.sh` on the 18 exports; the log must hold 18 lines `unexplained HFFN tokens -> PASSED` | 1 h |
-| `bench_run` | the request harness on the full grid (3 sizes x 4 densities x 4 shapes x 3 sessions = 144 processes), 8 threads | 4 h |
-| `bench_threads4` | the same harness, PyTorch and HFFN on 4 threads, one session (24 processes) | 1 h |
-| `memory` | `bench/memory.py`: one fresh process per arm and export: exact bytes of the FFNs, resident and peak memory | 1 h |
-
-`campaign.sh bench <tag>` runs the steps `provenance`, `tests`, `bench_run` and `bench_threads4` only. The campaign may
-not start a step after 4 hours and ends with `EXIT=124` (status `partial`) if it reaches them.
-
-**Admissibility, as the tool applies it** (the criteria of the whole tree are in
-[`../../../../RESULTS.md`](../../../../RESULTS.md)).
-
-- Gates, in each process of the harness: the logits of `hffn_copy` are bitwise those of `hffn`, and `hffn` is within
-  1e-3 of max|logit| of `dense`. A failed gate ends the campaign.
-- The ratios `hffn/dense` are read only if the campaign is **admissible**: status `passed`, exit code 0, full coverage,
-  CPU time stolen by the hypervisor below 0.5 %, and at least 95 % of the ratios `hffn_copy/hffn` within 1 +- 0.03. A
-  ratio `hffn_copy/hffn` is that of the medians of the windows of a process. Otherwise no ratio is read and the cause is
-  reported.
-- There is no speed threshold. For each cell (model, density, shape) the tool reports the median over the sessions of
-  `hffn/dense` with the interval [min-max] of the sessions. A cell whose spread, (max - min) / median, exceeds 10 % is
-  **unstable** and carries no quantified statement. A cell whose median is within 1 +- 0.03, the tolerance within which
-  the harness does not tell two identical HFFN copies apart, is **unresolved**.
-- The 4-thread run is one session, reported without interval.
-- Memory: the sizes of the FFN arrays are exact; the resident memory is read after the requests, the peak is a loading
-  peak for the HFFN arm (the shared loader builds the dense FFNs before replacing them); one process per measurement,
-  no interval.
-- A failed or partial campaign gives no performance number, only the cause and what is missing.
+What the figures measure (see `runtime/RESULTS.md`): for the exports of the grid (Pythia 70M, 160M, 410M at chosen
+densities) and the request shapes (a prefill of 128 tokens at batch 1 and 4, and 16 cached decode steps after a prompt
+of 32 tokens at batch 1 and 4), on the x86 tower with the thread count of the process: the time of a whole request with
+the FFNs executed by HFFN, against the same model with the dense iso-support FFNs. The arms read one copy of the non-FFN
+weights, so that they differ by the FFN only: two copies of the same weights at different addresses did not run at the
+same speed on a former machine (0.2 to 6.4 % between two HFFN models and 7.0 to 9.3 % between two dense models, in a
+diagnostic on batch-1 decode of Pythia-410M). It reports where HFFN is faster or slower than dense; it sets no speed to
+reach. It does not measure batch sizes other than 1 and 4, other sequences, other processors, other models or training.
 
 ## Known limits
 

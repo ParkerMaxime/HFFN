@@ -98,6 +98,45 @@ HFFN_TRAIN_API int hffn_train_restore_optimizer(HffnTrainContext *context, const
 HFFN_TRAIN_API int hffn_train_stage_optimizer_begin(HffnTrainContext *context);
 HFFN_TRAIN_API int hffn_train_stage_forward(HffnTrainContext *context, uint32_t slot);
 HFFN_TRAIN_API int hffn_train_stage_backward(HffnTrainContext *context, uint32_t slot);
+/* A context created with "--bound-gradients" (exact context over an external flat parameter pool, no tiled
+ * or persistent-N regime) owns no flat gradient pool. After the cold hffn_train_bind_activations (if any), the caller arms it once
+ * with hffn_train_arm_bound_gradients (state ready). Each backward is then hffn_train_stage_begin,
+ * hffn_train_stage_backward_saved(slot, buffer, byte_offset, count, z_buffer, z_offset, h_buffer, h_offset) — see
+ * the saved-forward mode below: on a bound context the saved route is the only route, there is no forward stage. The whole compact
+ * gradient pool (`count` == the number of compact parameters, order up, down, bup, bdown) is written at byte_offset of the caller's
+ * Metal buffer (borrowed handle, 4-byte aligned, same device, extent checked, no overlap with the parameter pool or a bound x / gy / gx).
+ * The destination is zero filled by a GPU blit at the head of the backward command buffer, so its previous content is irrelevant. The
+ * call is synchronous; afterwards the context is ready and nothing is left to clear. On such a context step, accumulate, update, the
+ * optimizer-only begin, the unbound backward, clear_gradients, reset, the forward stage and the gradient views are refused. */
+HFFN_TRAIN_API int hffn_train_arm_bound_gradients(HffnTrainContext *context);
+/* An optimizer-only context (created with "--optimizer-only") owns no flat gradient pool. After
+ * creation the caller arms it once with hffn_train_arm_bound_input (state ready). Each update is then hffn_train_stage_optimizer_begin,
+ * hffn_train_set_update_scalars, hffn_train_stage_update_bound(buffer, byte_offset, count): the compact AdamW update reads its gradient
+ * (`count` == the number of compact parameters, order up, down, bup, bdown) at byte_offset of the caller's Metal buffer (borrowed
+ * handle, 4-byte aligned, same device, extent checked, no overlap with the parameter pool). The update kernel consumes the gradient it reads, in the
+ * caller's buffer (the source holds zeros after the call); the call is synchronous. On such a context the unbound update, clear_gradients and the gradient views are refused. */
+HFFN_TRAIN_API int hffn_train_arm_bound_input(HffnTrainContext *context);
+/* the stream mode of the compact update. `external` is the
+ * command buffer the caller holds across the step's calls (nullptr: this call creates its own), `created` receives the
+ * handle this call created when `flush == 0`, and `flush != 0` commits and waits. The default triple (nullptr, nullptr,
+ * 1) is the base route: one buffer created, committed and waited per call. */
+HFFN_TRAIN_API int hffn_train_stage_update_bound(HffnTrainContext *context, void *metal_buffer, uint64_t byte_offset, uint64_t count,
+                                                 void *external, void **created, int flush);
+/* The saved-forward mode is the bound-gradients mode: a context created with
+ * "--bound-gradients" (the existing creation flag, no new switch) owns no native z / h (two four-byte placeholders) and has no
+ * forward recompute — hffn_train_stage_forward and the "z" / "h" views are refused on it. hffn_train_arm_bound_gradients also
+ * records the backward entries that read z and h. Each backward is then hffn_train_stage_begin,
+ * hffn_train_stage_backward_saved(slot, gradient buffer, byte_offset, count, z buffer, z_offset, h buffer, h_offset): the gradient
+ * destination is that of the removed hffn_train_stage_backward_bound; z (preactivation) and h (activation) are read at their byte
+ * offsets of the caller's Metal buffers (borrowed handles, 4-byte aligned, same device, [hidden, N] float32 feature-major each, index
+ * r * N + n), read-only, never overlapping each other, the gradient destination, the parameter pool or a bound x / gy / gx. The owner
+ * checks the Metal buffer extent only; the caller checks its tensors' shape, keeps them alive and unmodified until the call returns,
+ * and has synchronised the queue that produced them. The call is synchronous; on return the context holds no caller handle for z / h
+ * (the placeholders are bound again) and is ready. An unbound context is byte-for-byte as the unmodified route: real z / h, forward stage and
+ * z / h views available. */
+HFFN_TRAIN_API int hffn_train_stage_backward_saved(HffnTrainContext *context, uint32_t slot, void *metal_buffer,
+                                                  uint64_t byte_offset, uint64_t count, void *z_buffer, uint64_t z_offset,
+                                                  void *h_buffer, uint64_t h_offset);
 HFFN_TRAIN_API int hffn_train_stage_update(HffnTrainContext *context);
 /* After the last backward stage the compact gradient pool is readable through hffn_train_stage_view("g_up", "g_down",
  * "g_bup", "g_bdown"; borrowed pointers, no copy). A caller that consumes it with its own optimiser then calls
@@ -110,6 +149,16 @@ HFFN_TRAIN_API int hffn_train_view(HffnTrainContext *context, const char *name, 
 HFFN_TRAIN_API int hffn_train_reset(HffnTrainContext *context, const float *parameters,
                      uint64_t count);
 HFFN_TRAIN_API uint32_t hffn_train_completed_updates(HffnTrainContext *context);
+/* Native allocation accounting: out[0] = live bytes of the Metal buffers this context created itself (caller-bound buffers and
+ * framework tensors are not counted), out[1] = high-water mark of that total at the owner's allocation sites. Returns 0, or non-zero
+ * with hffn_train_error() set on a null context or null out. */
+HFFN_TRAIN_API int hffn_train_native_allocation(HffnTrainContext *context, uint64_t *out);
+/* TEST ONLY (never called by a production entry): hffn_train_test_ledger_snapshot returns a caller-owned heap copy of the context's
+ * weak-reference ledger (free it with hffn_train_test_ledger_free); hffn_train_test_ledger_live writes the bytes of the snapshot's buffers
+ * still alive at the call (0 once the context is destroyed and its buffers released). */
+HFFN_TRAIN_API void *hffn_train_test_ledger_snapshot(HffnTrainContext *context);
+HFFN_TRAIN_API int hffn_train_test_ledger_live(void *snapshot, uint64_t *out);
+HFFN_TRAIN_API void hffn_train_test_ledger_free(void *snapshot);
 HFFN_TRAIN_API const char *hffn_train_error(void);
 HFFN_TRAIN_API void hffn_train_destroy(HffnTrainContext *context);
 HFFN_TRAIN_API int hffn_training_cli(int argc, const char *argv[]);

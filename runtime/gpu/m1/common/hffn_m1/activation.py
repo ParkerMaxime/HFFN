@@ -11,8 +11,6 @@ def _section(name):
 _ERF,_GELU,_GRAD=(_section(name) for name in ('erf','gelu','gradient'))
 def inference_source():
     return '\n'+_ERF+'\n'+_GELU+'\n'
-def training_source():
-    return _ERF+'\n'+_GRAD
 def native_source():
     # Formatting only: explicit metal namespace -> native's using namespace.
     def compact(s):

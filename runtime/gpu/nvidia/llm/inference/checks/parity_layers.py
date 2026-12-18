@@ -33,14 +33,20 @@ GUARD = 1e-3
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--export-dir", type=Path, required=True)
+    parser.add_argument("--layers", type=int, nargs="+", help="only these layer indices (sampled scope of check.sh)")
     args = parser.parse_args()
     count = len(list(args.export_dir.glob("layer*")))
+    checked = list(range(count)) if args.layers is None else sorted(set(args.layers))
+    if not set(checked) <= set(range(count)):
+        parser.error(f"--layers: the export has layers 0 to {count - 1}")
     layers = read_layers(args.export_dir, count)
     runtime = PreparedRuntime([layer_from_export(layer) for layer in layers])
     generator = torch.Generator().manual_seed(0)
     worst = worst_dense = worst_relative = 0.0
     repeatable = sequential_bits = True
     for index, layer in enumerate(layers):
+        if index not in checked:
+            continue
         weights = dense_weights(layer, runtime.device)
         errors = []
         for n in BATCHES:
@@ -55,7 +61,7 @@ def main() -> int:
         worst = max(worst, *errors)
         print(f"layer {index:2d}  max|y-float64| " + "  ".join(f"N{n}={error:.2e}" for n, error in zip(BATCHES, errors)), flush=True)
     passed = repeatable and worst_relative <= GUARD
-    print(f"{args.export_dir.parent.name}: {count} layers, {len(PAIRS)} kernel pairs, same bits on repeat: {repeatable}, "
+    print(f"{args.export_dir.parent.name}: {len(checked)} of {count} layers, {len(PAIRS)} kernel pairs, same bits on repeat: {repeatable}, "
           f"max relative distance {worst_relative:.2e} (guard {GUARD:.0e}) -> {'PASSED' if passed else 'FAILED'}; "
           f"max|y-float64| hffn {worst:.2e}, dense float32 {worst_dense:.2e}; sequential pairs same bits: {sequential_bits}")
     return 0 if passed else 1

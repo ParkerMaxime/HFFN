@@ -25,9 +25,13 @@ BATCHES = (1, 2, 7, 8, 32, 96, 128, 256)
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--export-dir", type=Path, required=True)
+    parser.add_argument("--layers", type=int, nargs="+", help="only these layer indices (sampled scope of check.sh)")
     parser.add_argument("--threads", type=int, default=None)
     args = parser.parse_args()
     count = len(list(args.export_dir.glob("layer*")))
+    checked = list(range(count)) if args.layers is None else sorted(set(args.layers))
+    if not set(checked) <= set(range(count)):
+        parser.error(f"--layers: the export has layers 0 to {count - 1}")
     layers = read_layers(args.export_dir, count)
     compact = [HFFNLayer.from_export(layer) for layer in layers]
     runtime, single = HFFNRuntime(compact, args.threads), HFFNRuntime(compact, 1)
@@ -35,6 +39,8 @@ def main() -> int:
     worst = worst_dense = 0.0
     same_bits = True
     for index, layer in enumerate(layers):
+        if index not in checked:
+            continue
         errors = []
         for n in BATCHES:
             x = torch.randn(n, layer["d_model"], generator=generator)
@@ -45,7 +51,7 @@ def main() -> int:
             worst_dense = max(worst_dense, float((dense_forward(layer, x).double() - expected).abs().max()))
         worst = max(worst, *errors)
         print(f"layer {index:2d}  max|y-float64| " + "  ".join(f"N{n}={error:.2e}" for n, error in zip(BATCHES, errors)), flush=True)
-    print(f"{args.export_dir.parent.name}: {count} layers, T={runtime.threads}, bits independent of T: {same_bits} -> {'PASSED' if same_bits else 'FAILED'}; "
+    print(f"{args.export_dir.parent.name}: {len(checked)} of {count} layers, T={runtime.threads}, bits independent of T: {same_bits} -> {'PASSED' if same_bits else 'FAILED'}; "
           f"max|y-float64| hffn {worst:.2e}, dense float32 {worst_dense:.2e}")
     return 0 if same_bits else 1
 

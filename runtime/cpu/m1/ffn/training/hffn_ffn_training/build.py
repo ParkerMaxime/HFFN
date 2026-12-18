@@ -5,6 +5,9 @@
 - training kernel: ``runtime/cpu/common/llm/training/native/hffn_compact_g4_training.cpp`` (one copy for x86 and
   M1), read where it is and built into ``build/`` of this leaf with the flags of the M1 training leaf
   (``clang++ -O3 -ffast-math -std=c++17 -fPIC -dynamiclib -pthread``); it includes no PyTorch header.
+
+``FLAGS`` is the base list plus the owner's up flag plus the bundle of ``hffn_m1_common.training``: nine strings in a
+fixed order.
 """
 from __future__ import annotations
 
@@ -23,9 +26,16 @@ INFERENCE = INFERENCE_LEAF / "native/hffn_compact_g4_inference.cpp"
 TRAINING = ROOT / "runtime/cpu/common/llm/training/native/hffn_compact_g4_training.cpp"
 # Included by the training kernel, so part of its build tag.
 HEADER = TRAINING.parent / "g4_contract.h"
+
+# The owner's build bundle, read from the M1-level common package.
+M1_COMMON = ROOT / "runtime/cpu/m1/common"
+if str(M1_COMMON) not in sys.path:
+    sys.path.insert(0, str(M1_COMMON))
+from hffn_m1_common.training import BASE_FLAGS, DOWN_BUNDLE, UP_TOKEN_CONTIGUOUS  # noqa: E402
+
 # The macros select the token-contiguous ``grad_up`` and down gradient of the backward and the block of eight slots of the
 # down gradient; only this M1 build defines them.
-FLAGS = ["-O3", "-ffast-math", "-std=c++17", "-fPIC", "-dynamiclib", "-pthread", "-DHFFN_G4_UP_TOKEN_CONTIGUOUS", "-DHFFN_G4_DOWN_TOKEN_CONTIGUOUS", "-DHFFN_G4_DOWN_BLOCK8"]
+FLAGS = [*BASE_FLAGS, UP_TOKEN_CONTIGUOUS, *DOWN_BUNDLE]
 
 
 def sha256(path: Path) -> str:

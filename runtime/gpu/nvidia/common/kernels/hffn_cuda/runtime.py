@@ -17,6 +17,7 @@ import cupy
 import numpy
 import torch
 
+from .index_bounds import check_hidden_major
 from .kernels import BLOCK, DOWN_TILE, SOURCE, UP_TILE
 
 UP_MODES = ("coop", "lane", "tile")
@@ -58,6 +59,8 @@ class HFFNLayer:
                           down_val: torch.Tensor) -> "HFFNLayer":
         """From the canonical hidden-major storage: for neuron r, its up slots and its down slots (output feature of
         each slot in ``down_idx``) at ``[offsets[r], offsets[r + 1])``. The up arrays are kept as given."""
+        # Refuses, before any cast below, a storage whose indices or offsets the int16/int32 arrays cannot hold exactly.
+        check_hidden_major(d_model, d_ff, up_offsets, up_idx, up_val, down_offsets, down_idx, down_val)
         output = down_idx.long()
         order = torch.argsort(output, stable=True)
         out_offsets = torch.zeros(d_model + 1, dtype=torch.int32)

@@ -1,80 +1,179 @@
-# Results — M1 GPU FFN inference
+# Results — M1 GPU FFN inference (v3)
 
-Evidence class: **measured** unless a line says otherwise, each figure read in a qualified run (status `passed`, exit code 0,
-full coverage) named in the heading of its table. The protocol, the use of `delta`, the machines, the runs that were not
-qualified and the limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md). The run folders and the
-bench that produced them are not distributed: the figures can be read here, not regenerated from this tree.
+<!-- Generated from the records named under Runs by the results generator of the bench; edit only the hand-written blocks, which a new generation keeps. -->
 
-The Metal FFN kernel of the M1 GPU shared level, one isolated FFN per cell, N = 1, 8, 64 and 512 tokens. Machine: Apple M1 Mac (16 GB, passively cooled). Run `m1-gpu-ffn-inference/publication_20261110T035231Z_6603`; `delta` = 0.628.
-Arms: A (the version published before, v1), B (this version) and the dense control, in the same processes. "B / dense" below 1 means B is faster than the dense control; "B / A" below 1 means B is faster than A. A reading against A is a gain or a loss only beyond `delta` (a gain: `1 - ratio > delta`; no loss: `ratio <= 1 + delta`); a memory ratio against A is read at 2 % and is not moved by `delta`.
+<!-- BEGIN HAND-WRITTEN: introduction -->
+Evidence class: **measured** unless a line says otherwise, each figure read in a qualified run (status `passed`, exit code 0, full coverage) named under *Runs*. The protocol, the reading rules, the machines, the runs that were not read and the limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md). The run folders and the bench that produced them are not distributed: the figures can be read here, not regenerated from this tree. No figure is compared with a figure of another run, of another machine or of the previous published version.
 
-## Measured
+Machine: Apple M1 Mac (base M1, 16 GB, passively cooled). Arms, in the same processes: **B** (this version), **A** (the previous published version, v2), **copy** (an independent copy of B, the control of the noise) and **dense** (the leaf's fixed-support masked dense control). `B / A` below 1 means B is faster (or uses less memory) than A; `B / dense` below 1 means B is faster than the dense control. A statement of gain or loss is made only beyond `delta`, the noise band of that arm and cell (memory: beyond `max(2 %, mu)`).
 
-### Run `m1-gpu-ffn-inference/publication_20261110T035231Z_6603`
+Times are those of the first campaign; memory ratios come from the memory items of `candidate_v3_r3_m1`, read with the reading that counts the native Metal buffers (the footprint less the MPS reserve not in use).
+<!-- END HAND-WRITTEN: introduction -->
 
-`delta` = 0.628, applied.
+## Figures
 
+![B / dense, every cell, by export](figures/b_over_dense.png)
+![B / dense, map of the grid](figures/b_over_dense_map.png)
+![B / A on the frozen cells](figures/b_over_a.png)
+![memory ratios](figures/memory.png)
 
-| Cell | Size | Processes (dense/B/A) | B / dense median [min–max] | B / A median [min–max] | B vs A |
-|---|---|---|---|---|---|
-| 1024_4096_d010 | N1 | 3/3/3 | 0.760 [0.760–0.760] | 1.015 [1.015–1.015] | within delta |
-| 1024_4096_d010 | N512 | 3/3/3 | 0.796 [0.796–0.796] | 0.898 [0.898–0.898] | within delta |
-| 1024_4096_d010 | N64 | 3/3/3 | 0.868 [0.868–0.868] | 1.013 [1.013–1.013] | within delta |
-| 1024_4096_d010 | N8 | 3/3/3 | 0.890 [0.890–0.890] | 1.019 [1.019–1.019] | within delta |
-| 256_1024_d010 | N1 | 3/3/3 | 1.328 [1.328–1.328] | 0.998 [0.998–0.998] | within delta |
-| 256_1024_d010 | N512 | 3/3/3 | 0.630 [0.630–0.630] | 1.022 [1.022–1.022] | within delta |
-| 256_1024_d010 | N64 | 3/3/3 | 1.043 [1.043–1.043] | 0.990 [0.990–0.990] | within delta |
-| 256_1024_d010 | N8 | 3/3/3 | 0.973 [0.973–0.973] | 1.032 [1.032–1.032] | within delta |
-| 512_2048 | N1 | 3/3/3 | 1.351 [1.351–1.351] | 0.985 [0.985–0.985] | within delta |
-| 512_2048 | N512 | 3/3/3 | 1.111 [1.111–1.111] | 0.911 [0.911–0.911] | within delta |
-| 512_2048 | N64 | 3/3/3 | 1.632 [1.632–1.632] | 0.997 [0.997–0.997] | within delta |
-| 512_2048 | N8 | 3/3/3 | 1.500 [1.500–1.500] | 0.964 [0.964–0.964] | within delta |
-| 512_2048_d005 | N1 | 3/3/3 | 1.241 [1.241–1.241] | 1.039 [1.039–1.039] | within delta |
-| 512_2048_d005 | N512 | 3/3/3 | 0.455 [0.455–0.455] | 1.005 [1.005–1.005] | within delta |
-| 512_2048_d005 | N64 | 3/3/3 | 0.754 [0.754–0.754] | 0.997 [0.997–0.997] | within delta |
-| 512_2048_d005 | N8 | 3/3/3 | 0.831 [0.831–0.831] | 1.011 [1.011–1.011] | within delta |
-| 512_2048_d010 | N1 | 3/3/3 | 1.265 [1.265–1.265] | 1.030 [1.030–1.030] | within delta |
-| 512_2048_d010 | N512 | 3/3/3 | 0.751 [0.751–0.751] | 0.939 [0.939–0.939] | within delta |
-| 512_2048_d010 | N64 | 3/3/3 | 0.903 [0.903–0.903] | 1.064 [1.064–1.064] | within delta |
-| 512_2048_d010 | N8 | 3/3/3 | 0.970 [0.970–0.970] | 0.994 [0.994–0.994] | within delta |
-| 512_2048_d020 | N1 | 10/10/10 | 1.258 [1.253–1.263] | 1.000 [0.995–1.001] | within delta |
-| 512_2048_d020 | N512 | 10/10/10 | 1.016 [0.994–1.016] | 0.978 [0.973–1.016] | within delta |
-| 512_2048_d020 | N64 | 10/10/10 | 1.296 [1.269–1.324] | 1.000 [0.986–1.000] | within delta |
-| 512_2048_d020 | N8 | 10/10/10 | 1.214 [1.221–1.232] | 0.998 [0.993–1.017] | within delta |
-| 512_2048_d050 | N1 | 3/3/3 | 1.435 [1.435–1.435] | 1.036 [1.036–1.036] | within delta |
-| 512_2048_d050 | N512 | 3/3/3 | 1.335 [1.335–1.335] | 1.019 [1.019–1.019] | within delta |
-| 512_2048_d050 | N64 | 3/3/3 | 2.389 [2.389–2.389] | 1.045 [1.045–1.045] | within delta |
-| 512_2048_d050 | N8 | 3/3/3 | 2.098 [2.098–2.098] | 1.032 [1.032–1.032] | within delta |
-| 512_2048_d075 | N1 | 3/3/3 | 1.558 [1.558–1.558] | 1.034 [1.034–1.034] | within delta |
-| 512_2048_d075 | N512 | 3/3/3 | 1.568 [1.568–1.568] | 1.000 [1.000–1.000] | within delta |
-| 512_2048_d075 | N64 | 3/3/3 | 3.256 [3.256–3.256] | 1.098 [1.098–1.098] | within delta |
-| 512_2048_d075 | N8 | 3/3/3 | 2.820 [2.820–2.820] | 1.006 [1.006–1.006] | within delta |
-| 512_2048_d090 | N1 | 3/3/3 | 1.580 [1.580–1.580] | 1.014 [1.014–1.014] | within delta |
-| 512_2048_d090 | N512 | 3/3/3 | 1.906 [1.906–1.906] | 1.059 [1.059–1.059] | within delta |
-| 512_2048_d090 | N64 | 3/3/3 | 3.499 [3.499–3.499] | 0.943 [0.943–0.943] | within delta |
-| 512_2048_d090 | N8 | 3/3/3 | 3.207 [3.207–3.207] | 1.048 [1.048–1.048] | within delta |
-| 512_2048_d100 | N1 | 3/3/3 | 1.510 [1.510–1.510] | 1.010 [1.010–1.010] | within delta |
-| 512_2048_d100 | N512 | 3/3/3 | 2.220 [2.220–2.220] | 0.967 [0.967–0.967] | within delta |
-| 512_2048_d100 | N64 | 3/3/3 | 3.859 [3.859–3.859] | 0.962 [0.962–0.962] | within delta |
-| 512_2048_d100 | N8 | 3/3/3 | 3.079 [3.079–3.079] | 0.979 [0.979–0.979] | within delta |
+## B against A on the frozen cells
 
-Memory, primary reading per cell (median over processes, bytes):
+| Cell | status | B / A [interval] | delta | n | time reading | memory B / A (threshold) |
+|---|---|---|---|---|---|---|
+| `1024_4096_d010/N512` | closed | 1.001 [0.998-1.003] | 0.0050 | 8 | no loss | 1.0074 (0.0200) within |
+| `512_2048_d010/N1` | closed | 1.000 [0.998-1.002] | 0.0050 | 12 | no loss | no memory cell |
+| `512_2048_d010/N512` | closed | 1.000 [0.987-1.023] | 0.0232 | 8 | no loss | 0.9948 (0.0200) within |
+| `512_2048_d075/N64` | closed | 0.998 [0.995-1.011] | 0.0127 | 12 | no loss | 1.0062 (0.0200) within |
 
-| Cell | Reading | dense | B | A | B / dense | B / A | B vs A (2 %) |
+## B against dense, every cell measured
+
+102 cells; `B / dense` median 1.057 [0.430-3.636]; statements: gain 39, loss 55, within the band 8. Below 1, B is faster. A statement needs the cell's band (its `delta`, and the machine's heat band where one is declared). Seconds are the median per call over the item's processes, an absolute figure of that item only.
+
+| Cell | B / dense [interval] | band | n | reading | B s/call | dense s/call | drift of the control |
 |---|---|---|---|---|---|---|---|
-| 1024_4096_d010 | `footprint_timed_max_bytes` | 1,400,391,216 | 416,777,896 | 412,812,896 | 0.298 | 1.010 | within 2 % |
-| 256_1024_d010 | `footprint_timed_max_bytes` | 311,756,216 | 336,184,904 | 334,759,544 | 1.078 | 1.004 | within 2 % |
-| 512_2048 | `footprint_timed_max_bytes` | 318,588,392 | 352,388,704 | 350,045,720 | 1.106 | 1.007 | within 2 % |
-| 512_2048_d005 | `footprint_timed_max_bytes` | 319,292,928 | 350,701,128 | 347,129,344 | 1.098 | 1.010 | within 2 % |
-| 512_2048_d010 | `footprint_timed_max_bytes` | 317,883,784 | 349,390,336 | 346,539,568 | 1.099 | 1.008 | within 2 % |
-| 512_2048_d020 | `footprint_timed_max_bytes` | 319,948,204 | 350,709,284 | 347,137,584 | 1.096 | 1.010 | within 2 % |
-| 512_2048_d050 | `footprint_timed_max_bytes` | 318,686,648 | 355,567,272 | 349,046,320 | 1.116 | 1.019 | within 2 % |
-| 512_2048_d075 | `footprint_timed_max_bytes` | 317,834,656 | 362,776,208 | 359,614,024 | 1.141 | 1.009 | within 2 % |
-| 512_2048_d090 | `footprint_timed_max_bytes` | 318,211,488 | 366,347,896 | 370,411,104 | 1.151 | 0.989 | within 2 % |
-| 512_2048_d100 | `footprint_timed_max_bytes` | 319,538,664 | 403,146,360 | 398,820,936 | 1.262 | 1.011 | within 2 % |
+| `1024_4096_d010/N1` | 0.704 [0.684-0.729] | 0.0356 | 10 | gain | 1.152e-03 | 1.595e-03 | -0.008 |
+| `1024_4096_d010/N4` | 1.064 [1.049-1.076] | 0.0140 | 6 | loss | 2.013e-03 | 1.767e-03 | -0.010 |
+| `1024_4096_d010/N8` | 0.791 [0.767-0.817] | 0.0323 | 6 | gain | 1.730e-03 | 2.036e-03 | -0.017 |
+| `1024_4096_d010/N32` | 0.763 [0.748-0.773] | 0.0198 | 6 | gain | 2.061e-03 | 2.573e-03 | 0.001 |
+| `1024_4096_d010/N64` | 0.804 [0.797-0.812] | 0.0103 | 6 | gain | 2.580e-03 | 3.353e-03 | 0.009 |
+| `1024_4096_d010/N512` | 0.753 [0.730-0.755] | 0.0305 | 8 | gain | 5.835e-03 | 7.626e-03 | 0.000 |
+| `1024_4096_d050/N1` | 0.855 [0.845-0.863] | 0.0116 | 6 | gain | 1.578e-03 | 1.639e-03 | 0.015 |
+| `1024_4096_d050/N4` | 1.922 [1.840-2.009] | 0.0450 | 8 | loss | 2.527e-03 | 1.577e-03 | 0.053 |
+| `1024_4096_d050/N8` | 1.938 [1.877-1.967] | 0.0320 | 6 | loss | 2.716e-03 | 2.022e-03 | -0.014 |
+| `1024_4096_d050/N32` | 1.814 [1.747-1.839] | 0.0383 | 6 | loss | 2.659e-03 | 2.394e-03 | -0.001 |
+| `1024_4096_d050/N64` | 2.104 [2.068-2.142] | 0.0185 | 6 | loss | 3.874e-03 | 2.725e-03 | -0.001 |
+| `1024_4096_d050/N512` | 3.271 [3.239-3.322] | 0.0157 | 6 | loss | 2.514e-02 | 7.568e-03 | -0.002 |
+| `128_512/N1` | 0.843 [0.828-0.883] | 0.0481 | 12 | gain | 7.136e-04 | 6.911e-04 | -0.039 |
+| `128_512/N4` | 0.875 [0.843-0.895] | 0.0373 | 10 | gain | 7.820e-04 | 7.375e-04 | 0.063 |
+| `128_512/N8` | 0.823 [0.816-0.843] | 0.0242 | 10 | gain | 6.873e-04 | 7.580e-04 | -0.001 |
+| `128_512/N32` | 0.887 [0.869-0.897] | 0.0217 | 6 | gain | 8.529e-04 | 8.171e-04 | 0.003 |
+| `128_512/N64` | 0.901 [0.871-0.938] | 0.0420 | 6 | gain | 9.337e-04 | 8.710e-04 | 0.039 |
+| `128_512/N512` | 0.883 [0.873-0.886] | 0.0110 | 6 | gain | 1.638e-03 | 1.763e-03 | -0.002 |
+| `256_1024_d010/N1` | 0.928 [0.913-0.955] | 0.0296 | 6 | gain | 8.024e-04 | 7.158e-04 | 0.030 |
+| `256_1024_d010/N4` | 0.938 [0.934-0.964] | 0.0274 | 6 | gain | 9.093e-04 | 8.283e-04 | -0.015 |
+| `256_1024_d010/N8` | 0.781 [0.772-0.793] | 0.0148 | 10 | gain | 7.408e-04 | 8.448e-04 | 0.003 |
+| `256_1024_d010/N32` | 0.880 [0.867-0.890] | 0.0150 | 6 | gain | 1.000e-03 | 1.042e-03 | -0.007 |
+| `256_1024_d010/N64` | 0.855 [0.843-0.858] | 0.0144 | 6 | gain | 1.034e-03 | 1.178e-03 | 0.018 |
+| `256_1024_d010/N512` | 0.618 [0.614-0.628] | 0.0162 | 6 | gain | 1.892e-03 | 2.971e-03 | 0.007 |
+| `256_1024_d050/N1` | 0.956 [0.936-0.996] | 0.0416 | 6 | gain | 8.288e-04 | 7.185e-04 | -0.000 |
+| `256_1024_d050/N4` | 1.031 [1.000-1.061] | 0.0305 | 6 | loss | 1.012e-03 | 8.384e-04 | 0.058 |
+| `256_1024_d050/N8` | 0.978 [0.970-0.989] | 0.0115 | 12 | gain | 1.063e-03 | 9.729e-04 | 0.004 |
+| `256_1024_d050/N32` | 1.071 [1.062-1.103] | 0.0297 | 10 | loss | 1.177e-03 | 1.051e-03 | -0.004 |
+| `256_1024_d050/N64` | 1.227 [1.215-1.274] | 0.0380 | 6 | loss | 1.520e-03 | 1.171e-03 | -0.009 |
+| `256_1024_d050/N512` | 1.635 [1.595-1.709] | 0.0454 | 6 | loss | 2.474e-03 | 3.050e-03 | -0.049 |
+| `256_2048/N1` | 0.959 [0.943-0.990] | 0.0326 | 10 | gain | 8.522e-04 | 7.413e-04 | 0.059 |
+| `256_2048/N4` | 1.084 [1.071-1.109] | 0.0230 | 6 | loss | 1.224e-03 | 8.933e-04 | -0.008 |
+| `256_2048/N8` | 0.945 [0.938-0.963] | 0.0186 | 10 | gain | 1.036e-03 | 1.105e-03 | -0.012 |
+| `256_2048/N32` | 0.980 [0.974-0.987] | 0.0068 | 6 | gain | 1.351e-03 | 1.237e-03 | -0.017 |
+| `256_2048/N64` | 1.084 [1.078-1.094] | 0.0094 | 12 | loss | 1.651e-03 | 1.483e-03 | -0.009 |
+| `256_2048/N512` | 1.218 [1.172-1.239] | 0.0394 | 6 | loss | 2.488e-03 | 2.888e-03 | -0.065 |
+| `256_512/N1` | 0.914 [0.891-0.956] | 0.0469 | 18 | gain | 7.943e-04 | 6.878e-04 | -0.010 |
+| `256_512/N4` | 0.897 [0.888-0.917] | 0.0220 | 10 | gain | 8.504e-04 | 7.624e-04 | 0.011 |
+| `256_512/N8` | 0.870 [0.835-0.907] | 0.0427 | 6 | gain | 7.357e-04 | 7.638e-04 | -0.044 |
+| `256_512/N32` | 0.964 [0.942-1.005] | 0.0431 | 6 | within the band | 1.004e-03 | 8.850e-04 | 0.048 |
+| `256_512/N64` | 0.973 [0.961-1.007] | 0.0356 | 6 | within the band | 1.126e-03 | 1.018e-03 | -0.003 |
+| `256_512/N512` | 1.050 [1.045-1.058] | 0.0076 | 6 | loss | 2.198e-03 | 2.084e-03 | 0.000 |
+| `512_1024/N1` | 1.048 [1.039-1.056] | 0.0088 | 12 | loss | 9.795e-04 | 7.404e-04 | 0.008 |
+| `512_1024/N4` | 1.109 [1.085-1.148] | 0.0344 | 10 | loss | 1.208e-03 | 1.035e-03 | 0.006 |
+| `512_1024/N8` | 0.999 [0.993-1.049] | 0.0500 | 6 | within the band | 1.177e-03 | 9.625e-04 | 0.032 |
+| `512_1024/N32` | 1.039 [1.010-1.082] | 0.0410 | 6 | within the band | 1.352e-03 | 1.070e-03 | 0.005 |
+| `512_1024/N64` | 1.148 [1.132-1.185] | 0.0324 | 6 | loss | 1.704e-03 | 1.351e-03 | -0.012 |
+| `512_1024/N512` | 1.399 [1.366-1.412] | 0.0239 | 6 | loss | 2.327e-03 | 2.969e-03 | -0.050 |
+| `512_2048/N1` | 1.016 [1.003-1.037] | 0.0211 | 6 | within the band | 1.046e-03 | 7.650e-04 | -0.005 |
+| `512_2048/N4` | 1.232 [1.213-1.246] | 0.0160 | 10 | loss | 1.560e-03 | 8.580e-04 | 0.006 |
+| `512_2048/N8` | 1.144 [1.135-1.161] | 0.0153 | 10 | loss | 1.583e-03 | 1.180e-03 | -0.003 |
+| `512_2048/N32` | 1.137 [1.128-1.153] | 0.0140 | 6 | loss | 1.766e-03 | 1.393e-03 | 0.006 |
+| `512_2048/N64` | 1.261 [1.248-1.293] | 0.0247 | 10 | loss | 2.242e-03 | 1.623e-03 | -0.004 |
+| `512_2048/N512` | 1.429 [1.421-1.457] | 0.0203 | 12 | loss | 4.120e-03 | 2.906e-03 | 0.031 |
+| `512_2048_d005/N1` | 0.958 [0.932-0.990] | 0.0330 | 6 | gain | 9.906e-04 | 8.376e-04 | -0.038 |
+| `512_2048_d005/N4` | 1.014 [0.988-1.022] | 0.0257 | 10 | within the band | 1.252e-03 | 1.079e-03 | 0.003 |
+| `512_2048_d005/N8` | 0.752 [0.737-0.758] | 0.0200 | 6 | gain | 9.581e-04 | 1.188e-03 | 0.010 |
+| `512_2048_d005/N32` | 0.775 [0.758-0.790] | 0.0225 | 6 | gain | 1.147e-03 | 1.389e-03 | -0.017 |
+| `512_2048_d005/N64` | 0.690 [0.685-0.693] | 0.0064 | 6 | gain | 1.286e-03 | 1.820e-03 | 0.003 |
+| `512_2048_d005/N512` | 0.430 [0.415-0.440] | 0.0363 | 6 | gain | 2.171e-03 | 3.483e-03 | -0.136 |
+| `512_2048_d010/N1` | 0.924 [0.919-0.937] | 0.0134 | 12 | gain | 1.084e-03 | 1.139e-03 | 0.082 |
+| `512_2048_d010/N4` | 1.050 [1.042-1.072] | 0.0209 | 10 | loss | 1.175e-03 | 1.076e-03 | -0.007 |
+| `512_2048_d010/N8` | 0.812 [0.807-0.821] | 0.0110 | 10 | gain | 9.571e-04 | 1.062e-03 | 0.005 |
+| `512_2048_d010/N32` | 0.846 [0.828-0.854] | 0.0219 | 10 | gain | 1.163e-03 | 1.397e-03 | 0.004 |
+| `512_2048_d010/N64` | 0.778 [0.773-0.786] | 0.0101 | 10 | gain | 1.374e-03 | 1.817e-03 | 0.003 |
+| `512_2048_d010/N512` | 0.655 [0.640-0.669] | 0.0235 | 8 | gain | 3.817e-03 | 4.418e-03 | 0.150 |
+| `512_2048_d020/N1` | 1.002 [0.981-1.021] | 0.0214 | 6 | within the band | 1.022e-03 | 9.205e-04 | 0.010 |
+| `512_2048_d020/N4` | 1.106 [1.089-1.117] | 0.0154 | 6 | loss | 1.385e-03 | 1.067e-03 | 0.001 |
+| `512_2048_d020/N8` | 0.967 [0.939-0.982] | 0.0295 | 6 | gain | 1.298e-03 | 1.186e-03 | 0.003 |
+| `512_2048_d020/N32` | 0.969 [0.956-0.975] | 0.0131 | 6 | gain | 1.483e-03 | 1.371e-03 | -0.004 |
+| `512_2048_d020/N64` | 1.009 [1.006-1.039] | 0.0300 | 6 | within the band | 1.948e-03 | 1.817e-03 | -0.000 |
+| `512_2048_d020/N512` | 1.087 [1.076-1.101] | 0.0134 | 6 | loss | 2.992e-03 | 3.243e-03 | 0.020 |
+| `512_2048_d050/N1` | 1.078 [1.048-1.098] | 0.0280 | 6 | loss | 1.137e-03 | 9.111e-04 | -0.002 |
+| `512_2048_d050/N4` | 1.442 [1.376-1.474] | 0.0481 | 6 | loss | 1.768e-03 | 1.072e-03 | -0.007 |
+| `512_2048_d050/N8` | 1.467 [1.431-1.533] | 0.0449 | 10 | loss | 2.064e-03 | 1.064e-03 | 0.012 |
+| `512_2048_d050/N32` | 1.496 [1.486-1.545] | 0.0329 | 6 | loss | 2.228e-03 | 1.308e-03 | 0.008 |
+| `512_2048_d050/N64` | 1.768 [1.723-1.800] | 0.0260 | 6 | loss | 2.858e-03 | 1.813e-03 | 0.002 |
+| `512_2048_d050/N512` | 2.141 [2.054-2.152] | 0.0422 | 10 | loss | 6.368e-03 | 3.049e-03 | -0.002 |
+| `512_2048_d075/N1` | 1.127 [1.109-1.147] | 0.0172 | 6 | loss | 1.044e-03 | 9.167e-04 | -0.022 |
+| `512_2048_d075/N4` | 1.589 [1.567-1.613] | 0.0152 | 12 | loss | 1.994e-03 | 1.057e-03 | 0.033 |
+| `512_2048_d075/N8` | 1.838 [1.831-1.875] | 0.0204 | 6 | loss | 2.404e-03 | 1.188e-03 | -0.004 |
+| `512_2048_d075/N32` | 1.910 [1.873-1.948] | 0.0198 | 6 | loss | 2.753e-03 | 1.320e-03 | 0.001 |
+| `512_2048_d075/N64` | 2.091 [2.056-2.159] | 0.0323 | 12 | loss | 3.616e-03 | 1.995e-03 | 0.044 |
+| `512_2048_d075/N512` | 3.038 [2.914-3.048] | 0.0424 | 6 | loss | 9.088e-03 | 2.998e-03 | -0.009 |
+| `512_2048_d090/N1` | 1.170 [1.156-1.200] | 0.0258 | 12 | loss | 1.202e-03 | 9.205e-04 | 0.008 |
+| `512_2048_d090/N4` | 1.695 [1.682-1.755] | 0.0355 | 6 | loss | 2.019e-03 | 9.714e-04 | 0.002 |
+| `512_2048_d090/N8` | 2.075 [2.030-2.177] | 0.0493 | 6 | loss | 2.287e-03 | 1.185e-03 | -0.003 |
+| `512_2048_d090/N32` | 2.202 [2.181-2.249] | 0.0213 | 6 | loss | 2.820e-03 | 1.301e-03 | 0.004 |
+| `512_2048_d090/N64` | 2.464 [2.357-2.529] | 0.0456 | 6 | loss | 2.748e-03 | 1.808e-03 | 0.036 |
+| `512_2048_d090/N512` | 3.485 [3.450-3.590] | 0.0301 | 6 | loss | 1.062e-02 | 2.961e-03 | 0.001 |
+| `512_2048_d100/N1` | 1.189 [1.153-1.208] | 0.0315 | 6 | loss | 1.239e-03 | 9.128e-04 | 0.020 |
+| `512_2048_d100/N4` | 1.660 [1.630-1.730] | 0.0421 | 10 | loss | 1.991e-03 | 8.588e-04 | 0.014 |
+| `512_2048_d100/N8` | 2.009 [2.002-2.025] | 0.0080 | 6 | loss | 2.612e-03 | 1.092e-03 | 0.004 |
+| `512_2048_d100/N32` | 2.312 [2.300-2.354] | 0.0179 | 6 | loss | 2.675e-03 | 1.317e-03 | -0.009 |
+| `512_2048_d100/N64` | 2.619 [2.517-2.710] | 0.0405 | 12 | loss | 2.933e-03 | 1.710e-03 | 0.030 |
+| `512_2048_d100/N512` | 3.636 [3.557-3.749] | 0.0310 | 6 | loss | 1.107e-02 | 2.992e-03 | -0.008 |
+| `512_4096/N1` | 0.928 [0.910-0.938] | 0.0203 | 6 | gain | 1.203e-03 | 1.176e-03 | -0.009 |
+| `512_4096/N4` | 1.472 [1.441-1.488] | 0.0214 | 6 | loss | 2.072e-03 | 1.302e-03 | 0.025 |
+| `512_4096/N8` | 1.385 [1.370-1.397] | 0.0110 | 6 | loss | 2.232e-03 | 1.542e-03 | 0.016 |
+| `512_4096/N32` | 1.328 [1.315-1.335] | 0.0093 | 6 | loss | 2.469e-03 | 1.839e-03 | 0.007 |
+| `512_4096/N64` | 1.478 [1.466-1.483] | 0.0082 | 6 | loss | 2.610e-03 | 2.553e-03 | -0.014 |
+| `512_4096/N512` | 1.666 [1.651-1.676] | 0.0094 | 6 | loss | 8.139e-03 | 4.769e-03 | -0.000 |
 
+## Memory, every memory cell
+
+One memory cell per export and mode, at its largest N (user decision, 2026-12-15). Values are the primary reading of the machine, in MiB; a ratio is stated only beyond `max(2 %, mu)`.
+
+| Cell | B (MiB) | A (MiB) | dense (MiB) | B / A | B / dense | threshold |
+|---|---|---|---|---|---|---|
+| `1024_4096_d010/N512` | 302.7 | 300.4 | 327.7 | 1.0074 | 0.9237 | 0.0200 |
+| `1024_4096_d050/N512` | 327.9 | - | 320.6 | - | 1.0227 | 0.0200 |
+| `128_512/N512` | 247.7 | - | 245.6 | - | 1.0087 | 0.0200 |
+| `256_1024_d010/N512` | 252.1 | - | 252.2 | - | 0.9997 | 0.0200 |
+| `256_1024_d050/N512` | 257.8 | - | 253.7 | - | 1.0164 | 0.0200 |
+| `256_2048/N512` | 260.2 | - | 252.5 | - | 1.0306 | 0.0200 |
+| `256_512/N512` | 249.4 | - | 248.3 | - | 1.0042 | 0.0200 |
+| `512_1024/N512` | 261.9 | - | 256.5 | - | 1.0210 | 0.0200 |
+| `512_2048/N512` | 267.0 | - | 264.1 | - | 1.0109 | 0.0200 |
+| `512_2048_d005/N512` | 263.8 | - | 264.4 | - | 0.9979 | 0.0200 |
+| `512_2048_d010/N512` | 264.1 | 265.5 | 266.3 | 0.9948 | 0.9916 | 0.0200 |
+| `512_2048_d020/N512` | 265.8 | - | 263.4 | - | 1.0091 | 0.0200 |
+| `512_2048_d050/N512` | 284.6 | - | 263.4 | - | 1.0807 | 0.0200 |
+| `512_2048_d075/N64` | 280.7 | 279.0 | 261.5 | 1.0062 | 1.0735 | 0.0200 |
+| `512_2048_d090/N512` | 295.8 | - | 263.8 | - | 1.1213 | 0.0200 |
+| `512_2048_d100/N512` | 300.0 | - | 264.0 | - | 1.1365 | 0.0200 |
+| `512_4096/N512` | 297.9 | - | 280.9 | - | 1.0608 | 0.0200 |
+
+## Coverage
+
+Cells measured: 102 (B / A 4, B / dense 102); memory cells 17; cells of the design not measured: 0; cells without a figure: 0.
+
+## Runs
+
+- `ba` item, 4 cells, read for memory and time: `queue/m1-gpu/runs/publication-m1-20261216T194810Z.8.m1-gpu-ffn-inference.ba_20261217T120415Z`
+- `dense` item, 98 cells, read for memory and time: `queue/m1-gpu/runs/publication-m1-20261216T194810Z.9.m1-gpu-ffn-inference.dense_20261217T121101Z`
+- `ba` item, 3 cells, read for memory: `queue/m1-gpu/runs/publication-m1-r3-20261218T0931Z.0.m1-gpu-ffn-inference.ba_20261218T101554Z`
+- `dense` item, 14 cells, read for memory: `queue/m1-gpu/runs/publication-m1-r3-20261218T0931Z.1.m1-gpu-ffn-inference.dense_20261218T101741Z`
+
+(paths relative to the state folder of the bench)
+
+<!-- BEGIN HAND-WRITTEN: limits -->
 ## Limits
 
-- `delta` is 0.628 (set by the A copy at `512_2048_d075` N64): the B-against-A readings are all *within delta* and say little; a B up to 1.63 times slower than A would read the same. A limit of this run, not a finding about B.
-- Form pair, without block lifecycle (written limit of the candidate).
-- One campaign, one machine; no figure here is compared with a figure of another entry or of the previous version. No claim of convergence equivalence, global speed-up or hardware generalisation.
+- The limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md) (one machine of each kind, cells cut or undeclared, a bridging cost declared per leaf, parity is that of the prerequisites, the bench is not distributed).
+<!-- END HAND-WRITTEN: limits -->

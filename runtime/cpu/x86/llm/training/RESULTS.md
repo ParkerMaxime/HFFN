@@ -1,39 +1,67 @@
-# Results — x86 LLM training
+# Results — x86 LLM training (v3)
 
-Evidence class: **measured** unless a line says otherwise, each figure read in a qualified run (status `passed`, exit code 0,
-full coverage) named in the heading of its table. The protocol, the use of `delta`, the machines, the runs that were not
-qualified and the limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md). The run folders and the
-bench that produced them are not distributed: the figures can be read here, not regenerated from this tree.
+<!-- Generated from the records named under Runs by the results generator of the bench; edit only the hand-written blocks, which a new generation keeps. -->
 
-One training step of Pythia-410M (batch 1, 32 or 128 tokens) at 10, 20 and 80 % FFN density. Machine: an OVH cloud VM, AMD EPYC-Milan, 8 vCPU (shared VM). Run `x86-llm-training/publication_20261110T003615Z_94748`; `delta` = 0.035.
-Arms: A (the version published before, v1), B (this version) and the dense control, in the same processes. "B / dense" below 1 means B is faster than the dense control; "B / A" below 1 means B is faster than A. A reading against A is a gain or a loss only beyond `delta` (a gain: `1 - ratio > delta`; no loss: `ratio <= 1 + delta`); a memory ratio against A is read at 2 % and is not moved by `delta`.
+<!-- BEGIN HAND-WRITTEN: introduction -->
+Evidence class: **measured** unless a line says otherwise, each figure read in a qualified run (status `passed`, exit code 0, full coverage) named under *Runs*. The protocol, the reading rules, the machines, the runs that were not read and the limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md). The run folders and the bench that produced them are not distributed: the figures can be read here, not regenerated from this tree. No figure is compared with a figure of another run, of another machine or of the previous published version.
 
-## Measured
+Machine: the pc-gamer tower (Intel i5-9400F, 6 cores) of the local network. Arms, in the same processes: **B** (this version), **A** (the previous published version, v2), **copy** (an independent copy of B, the control of the noise) and **dense** (the leaf's fixed-support masked dense control). `B / A` below 1 means B is faster (or uses less memory) than A; `B / dense` below 1 means B is faster than the dense control. A statement of gain or loss is made only beyond `delta`, the noise band of that arm and cell (memory: beyond `max(2 %, mu)`).
 
-### Run `x86-llm-training/publication_20261110T003615Z_94748`
+The B/A item is the second run of the item (`candidate_v3_r2`, request `publication-tower-r1-20261217T1550Z`): the first run reached its item ceiling (EXIT 124) and is kept as a record, not read. The items ran before the pause after the dense arm was declared on the x86 machine.
+<!-- END HAND-WRITTEN: introduction -->
 
-`delta` = 0.035, applied.
+## Figures
 
+![B / dense, every cell, by export](figures/b_over_dense.png)
+![B / dense, map of the grid](figures/b_over_dense_map.png)
+![B / A on the frozen cells](figures/b_over_a.png)
+![memory ratios](figures/memory.png)
 
-| Cell | Size | Processes (dense/B/A) | B / dense median [min–max] | B / A median [min–max] | B vs A |
-|---|---|---|---|---|---|
-| pythia410m_sparse10 | b1_t128 | 3/3/3 | 0.788 [0.788–0.788] | 0.932 [0.932–0.932] | gain |
-| pythia410m_sparse10 | b1_t32 | 3/3/3 | 0.724 [0.724–0.724] | 1.023 [1.023–1.023] | within delta |
-| pythia410m_sparse20 | b1_t128 | 10/10/10 | 1.045 [1.044–1.046] | 0.981 [0.969–0.984] | within delta |
-| pythia410m_sparse20 | b1_t32 | 10/10/10 | 0.799 [0.798–0.805] | 0.973 [0.971–0.976] | within delta |
-| pythia410m_sparse80 | b1_t128 | 3/3/3 | 2.587 [2.587–2.587] | 0.897 [0.897–0.897] | gain |
-| pythia410m_sparse80 | b1_t32 | 3/3/3 | 1.796 [1.796–1.796] | 0.988 [0.988–0.988] | within delta |
+## B against A on the frozen cells
 
-Memory, primary reading per cell (median over processes, bytes):
+| Cell | status | B / A [interval] | delta | n | time reading | memory B / A (threshold) |
+|---|---|---|---|---|---|---|
+| `pythia70m_sparse10/b1_t128` | closed | 0.954 [0.940-0.965] | 0.0153 | 12 | gain | 1.0002 (0.0200) within |
+| `pythia70m_sparse10/b1_t32` | closed | 0.976 [0.961-0.984] | 0.0154 | 8 | gain | no memory cell |
+| `pythia70m_sparse80/b1_t128` | closed | 0.696 [0.571-0.706] | 0.2198 | 8 | gain | 0.9989 (0.0200) within |
+| `pythia70m_sparse80/b1_t32` | closed | 0.844 [0.843-0.866] | 0.0256 | 8 | gain | no memory cell |
 
-| Cell | Reading | dense | B | A | B / dense | B / A | B vs A (2 %) |
+## B against dense, every cell measured
+
+6 cells; `B / dense` median 0.964 [0.914-1.308]; statements: gain 3, loss 2, within the band 1. Below 1, B is faster. A statement needs the cell's band (its `delta`, and the machine's heat band where one is declared). Seconds are the median per call over the item's processes, an absolute figure of that item only.
+
+| Cell | B / dense [interval] | band | n | reading | B s/call | dense s/call | drift of the control |
 |---|---|---|---|---|---|---|---|
-| pythia410m_sparse10 | `retained_bytes` | 7,290,651,856 | 4,178,441,008 | 4,421,507,248 | 0.573 | 0.945 | gain |
-| pythia410m_sparse20 | `retained_bytes` | 7,290,651,856 | 4,540,829,392 | 5,025,487,888 | 0.623 | 0.904 | gain |
-| pythia410m_sparse80 | `retained_bytes` | 7,290,651,856 | 6,715,156,240 | 8,649,365,968 | 0.921 | 0.776 | gain |
+| `pythia70m_sparse10/b1_t128` | 0.935 [0.924-0.941] | 0.0121 | 12 | gain | 5.105e-01 | 5.332e-01 | -0.030 |
+| `pythia70m_sparse10/b1_t32` | 0.914 [0.900-0.931] | 0.0189 | 8 | gain | 3.782e-01 | 4.191e-01 | -0.011 |
+| `pythia70m_sparse20/b1_t128` | 0.979 [0.959-1.015] | 0.0361 | 6 | within the band | 5.303e-01 | 5.319e-01 | 0.017 |
+| `pythia70m_sparse20/b1_t32` | 0.949 [0.928-0.954] | 0.0231 | 6 | gain | 3.827e-01 | 4.145e-01 | 0.009 |
+| `pythia70m_sparse80/b1_t128` | 1.308 [1.287-1.312] | 0.0164 | 8 | loss | 6.650e-01 | 5.191e-01 | -0.005 |
+| `pythia70m_sparse80/b1_t32` | 1.104 [1.100-1.118] | 0.0122 | 8 | loss | 4.516e-01 | 4.121e-01 | 0.001 |
 
+## Memory, every memory cell
+
+One memory cell per export and mode, at its largest N (user decision, 2026-12-15). Values are the primary reading of the machine, in MiB; a ratio is stated only beyond `max(2 %, mu)`.
+
+| Cell | B (MiB) | A (MiB) | dense (MiB) | B / A | B / dense | threshold |
+|---|---|---|---|---|---|---|
+| `pythia70m_sparse10/b1_t128` | 2138.8 | 2138.4 | 2311.5 | 1.0002 | 0.9253 | 0.0200 |
+| `pythia70m_sparse20/b1_t128` | 2174.1 | - | 2310.9 | - | 0.9408 | 0.0200 |
+| `pythia70m_sparse80/b1_t128` | 2373.9 | 2376.4 | 2309.6 | 0.9989 | 1.0278 | 0.0200 |
+
+## Coverage
+
+Cells measured: 6 (B / A 4, B / dense 6); memory cells 3; cells of the design not measured: 0; cells without a figure: 0.
+
+## Runs
+
+- `dense` item, 2 cells, read for memory and time: `queue/x86/runs/publication-tower-20261216T194853Z.7.x86-llm-training.dense_20261217T134822Z`
+- `ba` item, 4 cells, read for memory and time: `queue/x86/runs/publication-tower-r1-20261217T1550Z.0.x86-llm-training.ba_20261217T155418Z`
+
+(paths relative to the state folder of the bench)
+
+<!-- BEGIN HAND-WRITTEN: limits -->
 ## Limits
 
-- B gains time over A beyond `delta` (0.035) on 2 cells and is within it on 4; memory gains beyond 2 % on all 3 cells.
-- Form C with a dense copy at every cell; the 410M margin of this form on the 30 GB VM is about 0.5 GiB (peak RSS 31,675,084,800 B in the sizing run), a written limit.
-- One campaign, one machine; no figure here is compared with a figure of another entry or of the previous version. No claim of convergence equivalence, global speed-up or hardware generalisation.
+- The limits that apply to every leaf are in [`../../../../RESULTS.md`](../../../../RESULTS.md) (one machine of each kind, cells cut or undeclared, a bridging cost declared per leaf, parity is that of the prerequisites, the bench is not distributed).
+<!-- END HAND-WRITTEN: limits -->

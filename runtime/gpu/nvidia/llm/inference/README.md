@@ -30,7 +30,7 @@ runtime/
   common/pythia/
     hffn_pythia/        shared by the Pythia inference leaves: export.py (reader of the hffn_training_compact_g4_v2
                         exports), model.py (two-arm loader), parity_model.py (end-to-end token check),
-                        bench_request.py (request-level timing harness), assets.py (location of the assets),
+                        assets.py (location of the assets),
                         verify_sources.py, wikitext2_test_tokens.json (prompt tokens: not distributed, generated
                         in place, see "Requirements and assets")
     tools/make_prompt_tokens.py   generates the prompt tokens
@@ -39,7 +39,6 @@ runtime/
                          (kernels.py) and HFFNLayer/HFFNRuntime (runtime.py) are the shared `gpu/nvidia/common/kernels/hffn_cuda`),
                          model.py (`load_pythia`: the shared loader bound to this runtime)
       checks/            parity per layer (float64 oracle) and end to end (the shared check with this loader)
-      bench/             bench_request.py (CUDA adapter of the shared harness), bench.sh, memory.py (memory of the two arms)
       tools/provenance.py   hashes of the sources of a run
       sources/manifest.json hashes of the files this leaf depends on outside its folder
       check.sh           sources and parity, no timing
@@ -65,7 +64,7 @@ $HFFN_ASSETS/pythia/models/base/pythia70m, pythia160m, pythia410m
 $HFFN_ASSETS/pythia/exports/<model>_sparse<density>_ffn_only/export/layer<k>/...
 ```
 
-`check.sh`, `launch.sh` and `bench/bench.sh` read these two folders from `HFFN_ASSETS` when they are not given on the
+`check.sh` and `launch.sh` read these two folders from `HFFN_ASSETS` when they are not given on the
 command line, and refuse to run when it is not set. The checks need a GPU and the exports: this leaf has no test that
 runs without assets.
 
@@ -163,57 +162,20 @@ the float64 oracle (and that of dense float32), the logit gap, the bit identity 
 (`lane`/`tile` x `tiled`/`blocked`), and the kernels actually called. The kernels are compiled by NVRTC with its
 default options (FMA contraction allowed): the bits are not comparable with those of the Metal runtime.
 
-## Request-level timing harness
-
-`bench/bench.sh check|smoke|run [<base checkpoints folder> <exports folder>] [--densities 10,50] [--sessions N]`, on the
-GPU machine, from the CUDA environment. The harness is the shared one (`hffn_pythia/bench_request.py`);
-`bench/bench_request.py` is its CUDA adapter (GPU state from `nvidia-smi`, `torch.cuda.synchronize()`, the runtime
-description). One fresh process per cell (export x shape) holds three models from `load_pythia`: `hffn`, `hffn_copy`
-(a second HFFN instance, the A/A) and `dense`. The three models read one copy of the non-FFN weights
-(`share_non_ffn`), so that the arms differ by the FFN only. Shapes: a prefill of 128 tokens at batch 1 and 4, and 16
-cached decode steps after a prompt of 32 tokens at batch 1 and 4. A window is a number of consecutive requests between
-two `torch.cuda.synchronize()`, fixed per cell so that a dense window lasts at least 300 ms; every timed window follows
-an untimed window of the same arm; the arms run in both orders in every process. Gates before timing: the logits of
-`hffn_copy` are bitwise those of `hffn`, and `hffn` is within 1e-3 of max|logit| of `dense`. A run is admissible when
-at least 95 % of the ratios `hffn_copy/hffn` (one per cell and session) are within 1 +- 0.03; only then is
-`hffn/dense` read. Outputs in `runs/bench_<mode>_<UTC>_<pid>/` (`config.json`, `provenance.json`, `raw.jsonl`,
-`summary.json`, `REPORT.md`, `run.log`, `manifest.json`, `EXIT`). Ratios hold within one execution (shared cloud GPU);
-the milliseconds of a report are not to be quoted.
-
-## Memory
-
-`python -B bench/memory.py --out <json> [--models <folder> --exports <folder>] [--sizes 70,160,410] [--densities 10,20,50,80]`,
-on the GPU machine. One fresh process per arm (dense, HFFN) and export, 12 exports of the timing grid by default: it reports
-the exact bytes of the FFN arrays of the arm and the GPU memory held by PyTorch's allocator after load, after a prefill
-(batch 4, 128 tokens) and after a decode (batch 4, prompt of 32 tokens, 16 cached steps), with its peak and what it
-reserved from the driver, and the bytes of CuPy's own pool beside them. No threshold: the figures are reported. The memory
-of the CUDA context is not measured; one process per measurement, no interval.
-
 ## Measurement
 
-`bench/bench.sh` and `bench/memory.py` run the measurements of this leaf on a GPU machine. The figures of this version come from a bench that is not distributed (see [`../../../../RESULTS.md`](../../../../RESULTS.md)); the tooling described here is the one of the leaf, kept to run the same kind of measurement again.
+This version ships no timing script. The figures of `runtime/RESULTS.md` and of the `RESULTS.md` of this leaf were
+produced by a bench that is not distributed: they can be read here, not regenerated from this tree. Whatever is measured
+again must follow the protocol stated in `runtime/RESULTS.md` (arms, copy control, stop rule, noise band, memory
+reading); a timing of this leaf that does not follow it is not comparable with those figures.
 
-**What it measures.** For the exports of the grid (Pythia 70M, 160M, 410M at chosen densities) and the four request
-shapes above, on one GPU: the time of a whole request (prefill, or prompt plus 16 cached decode steps) with the FFNs
-executed by HFFN, against the same model with the dense iso-support FFNs, in sessions of fresh processes
-(`bench/bench.sh run`); and the memory of the two arms (`bench/memory.py`). It reports where HFFN is faster or slower
-than dense; it sets no speed to reach. It does not measure batch sizes other than 1 and 4, sequences other than 128
-prefill tokens and 32 + 16 decode tokens, other GPUs, other models, the memory of the CUDA context, training, or the
-kernel pairs and thresholds.
-
-**Admissibility, as the tool applies it** (the criteria of the whole tree are in
-[`../../../../RESULTS.md`](../../../../RESULTS.md)).
-
-- Gates, in each process of the harness: the logits of `hffn_copy` are bitwise those of `hffn`, and `hffn` is within
-  1e-3 of max|logit| of `dense`. A failed gate ends the run.
-- The ratios `hffn/dense` are read only if the run is **admissible**: status `passed`, exit code 0, full coverage, and at
-  least 95 % of the ratios `hffn_copy/hffn` within 1 +- 0.03. A ratio `hffn_copy/hffn` is that of the medians of the
-  windows of a process. Otherwise no ratio is read and the cause is reported.
-- There is no speed threshold. For each cell (model, density, shape) the tool reports the median over the sessions of
-  `hffn/dense` with the interval [min-max] of the sessions. A cell whose median is within 1 +- 0.03, the tolerance
-  within which the harness does not tell two identical HFFN copies apart, is **unresolved**; a cell whose spread,
-  (max - min) / median, exceeds 10 % is **unstable** and carries no quantified statement.
-- A failed or partial run gives no performance number, only the cause and what is missing.
+What the figures measure (see `runtime/RESULTS.md`): for the exports of the grid (Pythia 70M, 160M, 410M at chosen
+densities) and the request shapes (a prefill of 128 tokens at batch 1 and 4, and 16 cached decode steps after a prompt
+of 32 tokens at batch 1 and 4), on one GPU: the time of a whole request with the FFNs executed by HFFN, against the same
+model with the dense iso-support FFNs; and the memory of the two arms. The arms read one copy of the non-FFN weights, so
+that they differ by the FFN only. It reports where HFFN is faster or slower than dense; it sets no speed to reach. It
+does not measure batch sizes other than 1 and 4, other sequences, other GPUs, other models, the memory of the CUDA
+context, training, or the kernel pairs and thresholds.
 
 ## Known limits
 

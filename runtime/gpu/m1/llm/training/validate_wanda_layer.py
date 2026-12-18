@@ -131,13 +131,24 @@ def _compare(spec, n, seed, layout, x, gy, y, grad, reference, x64, up, down, bu
     return {"layout": layout, "n": n, "max_abs": max_abs, "errors": result}
 
 
+def rows_n_outer(run, ns: list[int], layouts: list[str]) -> list[dict]:
+    """The rows of a layer, run with N outer and the layout inner, so that the module's one resident native context of
+    an N serves its three layouts (one context per N, not one per row); returned in the layout-outer order of the record.
+    The layout reaches only the Torch forward, and a context holds no state across calls (``NativeFFNAdapter.prepare``)."""
+    done = {}
+    for j, n in enumerate(ns):
+        for i, layout in enumerate(layouts):
+            done[i, j] = run(n, layout)
+    return [done[i, j] for i in range(len(layouts)) for j in range(len(ns))]
+
+
 def validate_layer(path: Path, ns: list[int], layouts: list[str], seed: int) -> dict:
     global LAYER
     LAYER = path.parent.name
     spec = load_compact_wanda_layer(path)
     module = NativeBackwardMLP(0, spec, LIBRARY)
     try:
-        rows = [validate(spec, n, seed, layout, module) for layout in layouts for n in ns]
+        rows = rows_n_outer(lambda n, layout: validate(spec, n, seed, layout, module), ns, layouts)
     finally:
         module.close()
     return {
@@ -153,11 +164,19 @@ def validate_layer(path: Path, ns: list[int], layouts: list[str], seed: int) -> 
     }
 
 
-def validate_export(export_dir: Path, output_dir: Path, ns: list[int], layouts: list[str], seed: int) -> int:
-    """Every layer of an export in one process: one record and one line `ok|FAIL <export> <layer>` per layer."""
+def validate_export(export_dir: Path, output_dir: Path, ns: list[int], layouts: list[str], seed: int,
+                    only: list[int] | None = None) -> int:
+    """The layers of an export in one process (every layer, or those of `only`): one record and one line
+    `ok|FAIL <export> <layer>` per layer."""
     output_dir.mkdir(parents=True, exist_ok=True)
     failed = 0
-    for directory in sorted(export_dir.glob("layer*"), key=lambda p: int(p.name[len("layer"):])):
+    directories = sorted(export_dir.glob("layer*"), key=lambda p: int(p.name[len("layer"):]))
+    if only is not None:
+        missing = sorted(set(only) - {int(d.name[len("layer"):]) for d in directories})
+        if missing:
+            raise SystemExit(f"--layers: no layer {missing} in {export_dir}")
+        directories = [d for d in directories if int(d.name[len("layer"):]) in set(only)]
+    for directory in directories:
         try:
             result = validate_layer(directory / "hffn_training_compact_g4_v2.pt", ns, layouts, seed)
             (output_dir / f"{directory.name}.json").write_text(json.dumps(result, indent=2) + "\n")
@@ -176,6 +195,7 @@ def main() -> None:
     parser.add_argument("--layer", type=Path)
     parser.add_argument("--export-dir", type=Path, help="every layer of this export; needs --output-dir")
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--layers", type=int, nargs="+", help="with --export-dir: only these layer indices (sampled scope of check.sh)")
     parser.add_argument("--n", type=int, nargs="+", default=[1, 8, 64, 128, 256])
     parser.add_argument(
         "--layout",
@@ -194,7 +214,7 @@ def main() -> None:
     if not torch.backends.mps.is_available():
         raise RuntimeError("MPS is not available; run outside the GPU sandbox")
     if args.export_dir is not None:
-        raise SystemExit(validate_export(args.export_dir, args.output_dir, args.n, args.layout, args.seed))
+        raise SystemExit(validate_export(args.export_dir, args.output_dir, args.n, args.layout, args.seed, args.layers))
     print(json.dumps(validate_layer(args.layer, args.n, args.layout, args.seed), indent=2))
 
 

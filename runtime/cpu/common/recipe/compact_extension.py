@@ -23,8 +23,18 @@ from torch.utils.cpp_extension import include_paths, library_paths, load
 _NO_NINJA: set[str] = set()
 
 
+def module_name(name: str, library: Path) -> str:
+    """The import name of one library file: ``hffn_lib_<h12>.<name>``, ``h12`` from the sha256 of its resolved path.
+
+    pybind11 3 (torch 2.10) caches extension modules per interpreter by import name alone, so a second library loaded
+    under the same name, from another tree or build folder, returns the first library's module. The prefix makes the
+    name unique per file; CPython still looks up ``PyInit_<name>`` (the last component), so no byte of the library changes.
+    """
+    return f"hffn_lib_{hashlib.sha256(str(library.resolve()).encode()).hexdigest()[:12]}.{name}"
+
+
 def _import(name: str, library: Path):
-    spec = importlib.util.spec_from_file_location(name, library)
+    spec = importlib.util.spec_from_file_location(module_name(name, library), library)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

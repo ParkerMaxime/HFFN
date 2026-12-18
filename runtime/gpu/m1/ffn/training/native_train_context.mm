@@ -433,25 +433,52 @@ static std::string msl(const Args &a, const HffnRouteCodec &c) {
          "kernel void binput_owner_tile_block4(device const float*x[[buffer(0)]],device const float*gz[[buffer(1)]],device const uint*off[[buffer(2)]],device const Route*route[[buffer(3)]],device const float*up[[buffer(4)]],device float*gx[[buffer(5)]],device float*partial[[buffer(6)]],device const Hidden*hidden[[buffer(7)]],uint3 tid[[thread_position_in_threadgroup]],uint3 tg[[threadgroup_position_in_grid]]){uint lane=tid.x&31u,i=tg.x*16u+(tid.x>>5u),tile=tg.y;if(i>=I)return;uint base=tile*OWNER_TILE_N,end=min(N,base+OWNER_TILE_N);for(uint n=base+lane;n<end;n+=32u){float s=0;" HFFN_M1_REDUCE_NATIVE_028(hidden_r) "gx[i*N+n]=s;}for(uint q0=off[i];q0<off[i+1u];q0+=4u){uint qn=min(4u,off[i+1u]-q0);float ss[4]={0.0f,0.0f,0.0f,0.0f};for(uint n=base+lane;n<end;n+=32u){float xv=x[i*N+n];" HFFN_M1_REDUCE_NATIVE_029(block_hidden_r) "}for(uint j=0;j<qn;++j){uint p=slot(route[q0+j]);float st=simd_sum(ss[j]);if(lane==0u)partial[p*OWNER_TILES+tile]=st;}}}\n" : "");
          "kernel void binput_owner_tile_split4(device const float*x[[buffer(0)]],device const float*gz[[buffer(1)]],device const uint*off[[buffer(2)]],device const Route*route[[buffer(3)]],device const float*up[[buffer(4)]],device float*gx[[buffer(5)]],device float*partial[[buffer(6)]],device const Hidden*hidden[[buffer(7)]],uint3 tid[[thread_position_in_threadgroup]],uint3 tg[[threadgroup_position_in_grid]]){threadgroup float gxpart[16u*OWNER_TILE_N];uint lane=tid.x&31u,sg=tid.x>>5u,group=sg>>2u,part=sg&3u,i=tg.x*4u+group,tile=tg.y,base=tile*OWNER_TILE_N,end=min(N,base+OWNER_TILE_N);bool valid=i<I;uint qb=valid?off[i]:0u,qe=valid?off[i+1u]:0u,qs=qb+(qe-qb)*part/4u,qt=qb+(qe-qb)*(part+1u)/4u;for(uint n=base+lane;n<end;n+=32u){float s=0.0f;if(valid)" HFFN_M1_REDUCE_NATIVE_030(hidden_r) "gxpart[sg*OWNER_TILE_N+n-base]=s;}threadgroup_barrier(mem_flags::mem_threadgroup);if(valid&&part==0u)for(uint n=base+lane;n<end;n+=32u){uint t=n-base;gx[i*N+n]=gxpart[(group*4u)*OWNER_TILE_N+t]+gxpart[(group*4u+1u)*OWNER_TILE_N+t]+gxpart[(group*4u+2u)*OWNER_TILE_N+t]+gxpart[(group*4u+3u)*OWNER_TILE_N+t];}if(valid)for(uint q=qs;q<qt;++q){uint p=slot(route[q]),r=" + hidden_r + ";float s=0;" HFFN_M1_REDUCE_NATIVE_031 "float st=simd_sum(s);if(lane==0u)partial[p*OWNER_TILES+tile]=st;}}\n";
 }
+// the native buffers this owner creates itself, held by weak reference. The live total is
+// recomputed at read time (nothing is decremented on a release); the high-water is updated at allocation sites only. Buffers
+// the caller binds are never created here, so they are never listed.
+struct NativeLedger {
+  struct Entry { __weak id<MTLBuffer> buffer; uint64_t bytes; };
+  std::vector<Entry> entries;
+  uint64_t high_water = 0;
+  uint64_t live() const { uint64_t sum = 0; for (const Entry &e : entries) if (e.buffer) sum += e.bytes; return sum; }
+  void add(id<MTLBuffer> b) {
+    if (!b) return;
+    std::vector<Entry> kept;
+    for (const Entry &e : entries) if (e.buffer) kept.push_back(e);
+    kept.push_back(Entry{b, uint64_t(b.length)});
+    entries = std::move(kept);
+    high_water = std::max(high_water, live());
+  }
+};
+// The allocation helpers take the ledger of the construction in progress explicitly (prepare_and_run owns it and passes it down
+// through the local `buf` / `upload` below); the created context takes it over. No global or thread-local state.
 static id<MTLBuffer>
-buf(id<MTLDevice> d, const void *x, size_t n,
-    MTLResourceOptions options = MTLResourceStorageModeShared) {
+buf_into(NativeLedger &ledger, id<MTLDevice> d, const void *x, size_t n,
+         MTLResourceOptions options = MTLResourceStorageModeShared) {
   id<MTLBuffer> result=[d newBufferWithBytes:x length:n options:options];
   if(!result)throw std::runtime_error("Metal buffer allocation failed");
+  ledger.add(result);
   return result;
+}
+// Test switch of the owner (--test-extra-buffer-bytes N, default 0 = nothing): one extra Shared buffer held by the context.
+static id<MTLBuffer> test_extra_buffer(NativeLedger &ledger, id<MTLDevice> d, uint64_t n) {
+  if (!n) return nil;
+  std::vector<uint8_t> zeros(n, 0);
+  return buf_into(ledger, d, zeros.data(), n);
 }
 // Metal cannot initialize a Private allocation from CPU memory directly.
 // Immutable runtime metadata uses a short-lived Shared staging allocation and
 // a blit; mutable training state intentionally remains Shared for this runner.
-static id<MTLBuffer> upload(id<MTLDevice> d, id<MTLCommandQueue> q,
-                            const void *x, size_t n,
-                            MTLResourceOptions options) {
+static id<MTLBuffer> upload_into(NativeLedger &ledger, id<MTLDevice> d, id<MTLCommandQueue> q,
+                                 const void *x, size_t n,
+                                 MTLResourceOptions options) {
   if (options != MTLResourceStorageModePrivate)
-    return buf(d, x, n, options);
-  id<MTLBuffer> staging = buf(d, x, n, MTLResourceStorageModeShared);
+    return buf_into(ledger, d, x, n, options);
+  id<MTLBuffer> staging = buf_into(ledger, d, x, n, MTLResourceStorageModeShared);
   id<MTLBuffer> target = [d newBufferWithLength:n
                                          options:MTLResourceStorageModePrivate];
   if(!target)throw std::runtime_error("Private buffer allocation failed");
+  ledger.add(target);
   id<MTLCommandBuffer> command = [q commandBuffer];
   if(!command)throw std::runtime_error("Metal upload command creation failed");
   id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
@@ -481,11 +508,28 @@ struct NativeDiagnostics {
   std::map<void *, std::string> pipeline_names;
   ~NativeDiagnostics() { if (dispatch_trace) std::fclose(dispatch_trace); }
 };
+// the late-bound destination of a backward call. `overrides` names, by (row, index), the entries of the
+// (immutable) backward rows whose binding the call replaces with `binding`; nothing is allocated per call (the array is owned by
+// the context and filled in place). `zero` is the fill of the destination at the head of the command buffer (false only for the
+// test switch of the gates).
+struct BoundOverride { NSUInteger row, index; BufferBinding binding; };
+struct BoundFill {
+  id<MTLBuffer> buffer; NSUInteger offset, length; id<MTLFence> fence;
+  const BoundOverride *overrides; size_t override_count; bool zero;
+};
 static void enc(id<MTLComputeCommandEncoder> e, id<MTLComputePipelineState> p,
-                NSArray *b, MTLSize g, NativeDiagnostics &diagnostics) {
+                NSArray *b, MTLSize g, NativeDiagnostics &diagnostics,
+                const BoundOverride *overrides = nullptr, size_t override_count = 0, NSUInteger row = 0) {
   [e setComputePipelineState:p];
   for (NSUInteger i = 0; i < b.count; ++i) {
     id entry = b[i];
+    bool replaced = false;
+    for (size_t k = 0; k < override_count && !replaced; ++k)
+      if (overrides[k].row == row && overrides[k].index == i) {
+        [e setBuffer:(__bridge id<MTLBuffer>)overrides[k].binding.buffer offset:overrides[k].binding.offset atIndex:i];
+        replaced = true;
+      }
+    if (replaced) continue;
     if ([entry isKindOfClass:[NSValue class]]) {
       BufferBinding v;
       [(NSValue *)entry getValue:&v];
@@ -497,21 +541,53 @@ static void enc(id<MTLComputeCommandEncoder> e, id<MTLComputePipelineState> p,
   if(diagnostics.dispatch_trace)std::fprintf(diagnostics.dispatch_trace,"dispatch %s %lu %lu %lu\n",diagnostics.pipeline_names.at((__bridge void*)p).c_str(),(unsigned long)g.width,(unsigned long)g.height,(unsigned long)g.depth);
   [e dispatchThreadgroups:g threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
 }
+// the zero fill of the caller's gradient destination, encoded as a blit at the head of the
+// backward command buffer. The fence orders it before the first compute dispatch whatever the hazard-tracking mode of the
+// caller's buffer (a Torch tensor), so no second command buffer and no host wait is added.
+// the stream mode of the update. `external` is a command
+// buffer the caller holds across the step's calls, `created` receives the one this call made when the caller asked for
+// no flush, and `flush` commits and waits. The default triple (`nullptr, nullptr, true`) is today's route, byte for byte:
+// one buffer created, committed and waited per call. The owner stays free of Torch: the handle is a `void *`.
+// a handle that outlives this call is handed over with its own reference. `[q commandBuffer]` is
+// autoreleased and the `api_call` pool drains at return, so the creating call retains it (`CFBridgingRetain`) and the
+// flush releases it; a call that receives the handle adopts the caller's reference and the flush releases that one. Every
+// path that leaves without the handover releases through `handover`, so no path leaks and none releases twice.
 static double run(id<MTLCommandQueue> q,
                   NSArray<id<MTLComputePipelineState>> *p,
                   NSArray<NSArray<id<MTLBuffer>> *> *b, NSArray<NSValue *> *g,
-                  uint32_t r, NativeDiagnostics &diagnostics) {
-  id<MTLCommandBuffer> c = [q commandBuffer];
+                  uint32_t r, NativeDiagnostics &diagnostics, const BoundFill *fill = nullptr,
+                  void *external = nullptr, void **created = nullptr, bool flush = true) {
+  id<MTLCommandBuffer> c = external ? (__bridge id<MTLCommandBuffer>)external : [q commandBuffer];
   if(!c)throw std::runtime_error("Metal command buffer creation failed");
+  // the reference this call holds on the buffer, released at the end of the call unless the
+  // encode hands it over. A created buffer is retained here (the `api_call` pool drains the autoreleased one at
+  // return); a buffer received from the caller is adopted, its reference released by the flush that commits it.
+  struct Handover { void *handle; ~Handover() { if (handle) CFRelease(handle); } }
+      handover{external ? external : (void *)CFBridgingRetain(c)};
+  if (fill && fill->zero) {
+    id<MTLBlitCommandEncoder> blit = [c blitCommandEncoder];
+    if(!blit)throw std::runtime_error("Metal blit encoder creation failed");
+    [blit fillBuffer:fill->buffer range:NSMakeRange(fill->offset, fill->length) value:0];
+    [blit updateFence:fill->fence];
+    [blit endEncoding];
+  }
   id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
   if(!e)throw std::runtime_error("Metal encoder creation failed");
+  if (fill && fill->zero) [e waitForFence:fill->fence];
   for (uint32_t k = 0; k < r; ++k)
     for (NSUInteger j = 0; j < p.count; ++j) {
       MTLSize s;
       [g[j] getValue:&s];
-      enc(e, p[j], b[j], s, diagnostics);
+      enc(e, p[j], b[j], s, diagnostics, fill ? fill->overrides : nullptr, fill ? fill->override_count : 0, j);
     }
   [e endEncoding];
+  if (!flush) {
+    // the step's encode, neither committed nor waited. The caller holds the handle and passes it back; the last
+    // call of the step commits and waits. The status check below belongs to the flush, where the completion is.
+    if (created) *created = handover.handle;                  // N3: the caller's own reference, not a borrowed one
+    handover.handle = nullptr;                                // the caller's now: the flush releases it
+    return 0.0;
+  }
   [c commit];
   [c waitUntilCompleted];
   if (c.status == MTLCommandBufferStatusError) {
@@ -546,9 +622,27 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
   @autoreleasepool {
     // "--optimizer-only" is consumed here, before parse, so that Args keeps its layout.
     bool optimizer_only = false;
+    // "--bound-gradients" (consumed here like --optimizer-only) creates the context with no native
+    // flat gradient pool: the destination of the compact gradients is the caller's buffer, bound per backward call.
+    bool bound_gradients = false, test_skip_fill = false;  // the second is a test switch of the gates, never a production entry
+    uint64_t test_extra_bytes = 0;  // test switch of the allocation counter; no production entry passes it
+    NativeLedger construction_ledger;
+    // Same names and arguments as the helpers they stand for, so that no allocation call of this function changes.
+    auto buf = [&](id<MTLDevice> d, const void *x, size_t n, MTLResourceOptions options = MTLResourceStorageModeShared) {
+      return buf_into(construction_ledger, d, x, n, options);
+    };
+    auto upload = [&](id<MTLDevice> d, id<MTLCommandQueue> q, const void *x, size_t n, MTLResourceOptions options) {
+      return upload_into(construction_ledger, d, q, x, n, options);
+    };
     std::vector<const char *> kept_argv;
     for (int i = 0; i < argc; ++i) {
       if (i > 0 && argv[i] && !std::strcmp(argv[i], "--optimizer-only")) { optimizer_only = true; continue; }
+      if (i > 0 && argv[i] && !std::strcmp(argv[i], "--bound-gradients")) { bound_gradients = true; continue; }
+      if (i > 0 && argv[i] && !std::strcmp(argv[i], "--test-skip-bound-fill")) { test_skip_fill = true; continue; }
+      if (i > 0 && argv[i] && !std::strcmp(argv[i], "--test-extra-buffer-bytes")) {
+        if (i + 1 >= argc || !argv[i + 1]) throw std::invalid_argument("--test-extra-buffer-bytes needs a value");
+        test_extra_bytes = std::strtoull(argv[++i], nullptr, 10); continue;
+      }
       kept_argv.push_back(argv[i]);
     }
     argc = int(kept_argv.size());
@@ -591,11 +685,18 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
     uint32_t E = a.exact_support ? uint32_t(imported.up_val.size()) : a.hidden*a.degree;
     uint32_t ED = a.exact_support ? uint32_t(imported.down_val.size()) : E;
     a.up_count=E;a.down_count=ED;
+    if (test_skip_fill && !bound_gradients) { std::fprintf(stderr, "--test-skip-bound-fill requires --bound-gradients\n"); return 2; }
+    if (bound_gradients && (optimizer_only || !created || !supplied || !external_parameter_handle || !a.flat_adamw_pool ||
+                            a.tiled_n || a.persistent_n || a.accum_steps != 1)) {
+      std::fprintf(stderr, "--bound-gradients requires an exact context over an external flat pool, --accum-steps 1 and no tiled or persistent-N regime\n");
+      return 2;
+    }
     if (optimizer_only) {
       // the dedicated optimizer context of a consumer. It holds only what the compact AdamW
-      // update reads (the caller's flat parameter pool, the flat gradient pool and both moments, the update scalars) and
-      // the one "adamw" pipeline, bound and dispatched exactly as the flat row of the full context. No forward or backward
-      // state is built: accum_steps is 0, so every forward, backward and accumulation entry refuses (fail closed).
+      // update reads (the caller's flat parameter pool, both moments, the update scalars) and the one "adamw" pipeline, bound
+      // and dispatched exactly as the flat row of the full context. No forward or backward state is built: accum_steps is 0,
+      // so every forward, backward and accumulation entry refuses (fail closed). no flat gradient
+      // pool either; the gradient the update reads is the caller's buffer, bound per call (staged_update_bound).
       if (!created || !supplied || !external_parameter_handle || !a.flat_adamw_pool || !a.llm_adamw_policy ||
           a.tiled_n || a.owner_tile || a.persistent_n) {
         std::fprintf(stderr, "--optimizer-only requires an exact context over an external flat pool with --adamw-llm-policy "
@@ -638,9 +739,12 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
           external_parameter_offset % sizeof(float) || external_parameter_offset > external_parameter_buffer.length ||
           uint64_t(flat_total) * sizeof(float) > external_parameter_buffer.length - external_parameter_offset)
         throw std::invalid_argument("invalid external compact parameter pool");
-      std::vector<float> flat_g(flat_total), flat_m(flat_total), flat_v(flat_total);
+      // The four-byte placeholder stands in the update row for the gradient pool that does not exist; the only executed row
+      // that names it is overridden by every bound update (arm_bound_input records the entry), and every other entry refuses.
+      const float bound_placeholder = 0.f;
+      std::vector<float> flat_m(flat_total), flat_v(flat_total);
       id<MTLBuffer> flat_pb = external_parameter_buffer,
-                    flat_gb = buf(d, flat_g.data(), flat_total * sizeof(float)),
+                    flat_gb = buf(d, &bound_placeholder, sizeof(bound_placeholder)),
                     flat_mb = buf(d, flat_m.data(), flat_total * sizeof(float)),
                     flat_vb = buf(d, flat_v.data(), flat_total * sizeof(float));
       AdamWParams flat_q = adamw_params(flat_total);
@@ -671,6 +775,9 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
       core->external_parameters = external_parameter_buffer;
       core->external_parameter_offset = external_parameter_offset / sizeof(float);
       core->enable_caller_managed_step();
+      core->bound_input = true;  // every optimizer-only context reads a bound gradient
+      core->test_extra = test_extra_buffer(construction_ledger, d, test_extra_bytes);
+      core->native_ledger = std::move(construction_ledger);
       *created = core.release();
       return 0;
     }
@@ -1009,17 +1116,30 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
     // placeholders are replaced by flat descriptors before any dispatch.
     // Keep the native-owned and segmented paths byte-for-byte in behavior.
     id<MTLBuffer> external_parameter_buffer = (__bridge id<MTLBuffer>)external_parameter_handle;
+    // under the flat AdamW pool with no caller-supplied pool, no
+    // reader of a parameter selects the four segmented parameter buffers (the pool resolves flat_pb, core.inc:97), so they
+    // are not allocated. The segmented route and the caller-supplied pool allocate exactly as the unmodified route.
+    const bool pool_owns_parameters = a.flat_adamw_pool && !external_parameter_buffer;
+    // on a bound-gradients context ("--bound-gradients", the existing creation flag,
+    // no new switch) z and h are two distinct four-byte placeholders — no stage writes them and each bound backward reads the
+    // caller's saved forward z and h instead of a forward recompute. An unbound context keeps the real z / h buffers below,
+    // byte-for-byte as the unmodified route.
+    const float saved_placeholder = 0.f;
     id<MTLBuffer> xb = upload(d, q, x_micro[0].data(), x.size() * 4, ro),
                   gyb = upload(d, q, gy_micro[0].data(), gy.size() * 4, ro),
                   ib = upload(d, q, idx_data, index_bytes, ro),
                   tb = upload(d, q, target_data, ED*(compact_indices?sizeof(uint16_t):sizeof(uint32_t)), ro),
-                  upb = external_parameter_buffer ? external_parameter_buffer : buf(d, up.data(), up.size() * 4),
-                  db = external_parameter_buffer ? external_parameter_buffer : buf(d, down.data(), down.size() * 4),
-                  bub = external_parameter_buffer ? external_parameter_buffer : buf(d, bu.data(), bu.size() * 4),
-                  bdb = external_parameter_buffer ? external_parameter_buffer : buf(d, bd.data(), bd.size() * 4),
-                  zb = buf(d, ze.data(), ze.size() * 4),
-                  hb = buf(d, he.data(), he.size() * 4),
-                  yb = buf(d, ye.data(), ye.size() * 4),
+                  upb = pool_owns_parameters ? nil : (external_parameter_buffer ? external_parameter_buffer : buf(d, up.data(), up.size() * 4)),
+                  db = pool_owns_parameters ? nil : (external_parameter_buffer ? external_parameter_buffer : buf(d, down.data(), down.size() * 4)),
+                  bub = pool_owns_parameters ? nil : (external_parameter_buffer ? external_parameter_buffer : buf(d, bu.data(), bu.size() * 4)),
+                  bdb = pool_owns_parameters ? nil : (external_parameter_buffer ? external_parameter_buffer : buf(d, bd.data(), bd.size() * 4)),
+                  zb = bound_gradients ? buf(d, &saved_placeholder, sizeof(saved_placeholder))
+                                       : buf(d, ze.data(), ze.size() * 4),
+                  hb = bound_gradients ? buf(d, &saved_placeholder, sizeof(saved_placeholder))
+                                       : buf(d, he.data(), he.size() * 4),
+                  yb = bound_gradients
+                           ? buf(d, &saved_placeholder, sizeof(saved_placeholder))
+                           : buf(d, ye.data(), ye.size() * 4),
                   dob = upload(d, q, doff.data(), doff.size() * 4, ro),
                   uob = upload(d, q, uoff.data(), uoff.size() * 4, ro),
                   drb = upload(d, q, dr, dr_bytes, ro), urb = upload(d, q, ur, rb, ro),
@@ -1032,10 +1152,10 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
                   hob = upload(d, q, hidden_data, hidden_bytes, ro),
                   gzb = buf(d, gz.data(), gz.size() * 4),
                   gxb = buf(d, gx.data(), gx.size() * 4),
-                  gub = buf(d, gu.data(), gu.size() * 4),
-                  gdb = buf(d, gd.data(), gd.size() * 4),
-                  gbub = buf(d, gbu.data(), gbu.size() * 4),
-                  gbdb = buf(d, gbd.data(), gbd.size() * 4);
+                  gub = a.flat_adamw_pool ? nil : buf(d, gu.data(), gu.size() * 4),
+                  gdb = a.flat_adamw_pool ? nil : buf(d, gd.data(), gd.size() * 4),
+                  gbub = a.flat_adamw_pool ? nil : buf(d, gbu.data(), gbu.size() * 4),
+                  gbdb = a.flat_adamw_pool ? nil : buf(d, gbd.data(), gbd.size() * 4);
     id<MTLBuffer> umb = nil, uvb = nil, dmb = nil, dvb = nil, bumb = nil, buvb = nil, bdmb = nil, bdvb = nil;
     if (segmented_moments) {
       umb = buf(d, um.data(), um.size() * 4);
@@ -1070,7 +1190,13 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
     const uint32_t flat_down = E, flat_bup = E + ED,
                    flat_bdown = E + ED + a.hidden,
                    flat_total = flat_bdown + a.output;
-    std::vector<float> flat_p, flat_g(flat_total), flat_m(flat_total), flat_v(flat_total);
+    // bound mode: the four-byte placeholder stands in the tables for the pool that does not exist; no executed row reads it
+    // (arm_bound_gradients replaces every entry that names it before the first backward, and every other entry refuses).
+    // a bound-gradient context never updates AdamW, so its two moment pools do not
+    // exist either; the same placeholder stands for them in the update row, which no bound context reaches.
+    const float bound_placeholder = 0.f;
+    std::vector<float> flat_p, flat_g(bound_gradients ? 0 : flat_total), flat_m(bound_gradients ? 0 : flat_total),
+                        flat_v(bound_gradients ? 0 : flat_total);
     if (external_parameter_buffer) {
       if (!created || !supplied || !a.flat_adamw_pool || external_parameter_buffer.device != d ||
           external_parameter_count != flat_total || external_parameter_offset % sizeof(float) ||
@@ -1085,9 +1211,12 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
       std::memcpy(flat_p.data() + flat_bdown, bd.data(), a.output * sizeof(float));
     }
     id<MTLBuffer> flat_pb = external_parameter_buffer ? external_parameter_buffer : buf(d, flat_p.data(), flat_total * sizeof(float)),
-                  flat_gb = buf(d, flat_g.data(), flat_total * sizeof(float)),
-                  flat_mb = buf(d, flat_m.data(), flat_total * sizeof(float)),
-                  flat_vb = buf(d, flat_v.data(), flat_total * sizeof(float));
+                  flat_gb = bound_gradients ? buf(d, &bound_placeholder, sizeof(bound_placeholder))
+                                            : buf(d, flat_g.data(), flat_total * sizeof(float)),
+                  flat_mb = bound_gradients ? buf(d, &bound_placeholder, sizeof(bound_placeholder))
+                                            : buf(d, flat_m.data(), flat_total * sizeof(float)),
+                  flat_vb = bound_gradients ? buf(d, &bound_placeholder, sizeof(bound_placeholder))
+                                            : buf(d, flat_v.data(), flat_total * sizeof(float));
     const NSUInteger flat_pb_offset = external_parameter_buffer ? NSUInteger(external_parameter_offset) : 0;
     auto flat_param_view = [&](NSUInteger offset = 0) { return ::view(flat_pb, flat_pb_offset + offset); };
     const uint32_t tiles = (a.n + 31u) / 32u;
@@ -1116,9 +1245,11 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
                   flat_count_b = buf(d, &flat_total, sizeof(flat_total));
     NSArray *ps = HFFN_M1_PLAN_PERSISTENT;
     NSArray *bs = @[
-      @[ xb, ib, upb, bub, zb, hb ], @[ hb, dob, drb, db, bdb, yb, hob ],
-      @[ hb, gyb, dob, drb, gdb, gbdb, hob ], @[ zb, gyb, tb, db, gzb, gbub ],
-      @[ xb, gzb, uob, urb, upb, gub, gxb, hob ]
+      @[ xb, ib, upb ?: (id)[NSNull null], bub ?: (id)[NSNull null], zb, hb ],
+      @[ hb, dob, drb, db ?: (id)[NSNull null], bdb ?: (id)[NSNull null], yb, hob ],
+      @[ hb, gyb, dob, drb, gdb ?: (id)[NSNull null], gbdb ?: (id)[NSNull null], hob ],
+      @[ zb, gyb, tb, db ?: (id)[NSNull null], gzb, gbub ?: (id)[NSNull null] ],
+      @[ xb, gzb, uob, urb, upb ?: (id)[NSNull null], gub ?: (id)[NSNull null], gxb, hob ]
     ];
     if (segmented_moments)
       bs = [bs arrayByAddingObjectsFromArray:@[
@@ -1279,10 +1410,14 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
       uint32_t slot = route_slot(c16?uint32_t(dr16[qi]):dr32[qi],down_hidden_offsets,c);
       forward_slots[qi]=int32_t(slot); forward_hidden[qi]=int32_t((c16?uint32_t(dr16[qi]):dr32[qi])>>c.edge_bits);
     }
+    // on a bound-gradient context the forward recompute is
+    // refused, so the three forward-row buffers are never read there and take
+    // the same four-byte placeholder `zb` and `hb` already take. `fuoff` is also bound to the backward kernels under
+    // exact offsets and stays real.
     id<MTLBuffer> fuoff=buf(d,forward_offsets.data(),forward_offsets.size()*4),
-      fslots=buf(d,forward_slots.data(),forward_slots.size()*4),
-      fhidden=buf(d,forward_hidden.data(),forward_hidden.size()*4),
-      findex=buf(d,idx.data(),idx.size()*4), nsbuf=buf(d,&a.n,sizeof(a.n));
+      fslots=bound_gradients?buf(d,&saved_placeholder,sizeof(saved_placeholder)):buf(d,forward_slots.data(),forward_slots.size()*4),
+      fhidden=bound_gradients?buf(d,&saved_placeholder,sizeof(saved_placeholder)):buf(d,forward_hidden.data(),forward_hidden.size()*4),
+      findex=bound_gradients?buf(d,&saved_placeholder,sizeof(saved_placeholder)):buf(d,idx.data(),idx.size()*4), nsbuf=buf(d,&a.n,sizeof(a.n));
     uint32_t one=1; float gate=1;
     id<MTLBuffer> stepsbuf=buf(d,&one,sizeof(one)), gatebuf=buf(d,&gate,sizeof(gate));
     NSMutableArray *inference_ps=[ps mutableCopy], *inference_bs=[bs mutableCopy], *inference_gs=[gs mutableCopy];
@@ -1386,6 +1521,14 @@ static int prepare_and_run(int argc, const char *argv[], HffnTrainContext **crea
       core->external_parameters=external_parameter_buffer;
       core->external_parameter_offset=external_parameter_offset/sizeof(float);
     }
+    core->test_extra = test_extra_buffer(construction_ledger, d, test_extra_bytes);
+    if (bound_gradients) {
+      core->bound_gradients = true;
+      core->test_skip_fill = test_skip_fill;
+      core->bound_fence = [d newFence];
+      if (!core->bound_fence) throw std::runtime_error("Metal fence creation failed");
+    }
+    core->native_ledger = std::move(construction_ledger);
     if (created) { *created=core.release(); return 0; }
     auto p_up = [&] {
       return a.flat_adamw_pool ? (float *)flat_pb.contents

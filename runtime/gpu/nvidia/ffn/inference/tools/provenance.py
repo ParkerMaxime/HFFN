@@ -6,7 +6,7 @@ source file of this leaf.
 
 The tree digest covers ``common/kernels/hffn_cuda`` and ``common/ffn`` (the test-layer package and its pinned
 fingerprints), each found as the first ancestor folder that has it, and, in this leaf, ``hffn_ffn_cuda/``,
-``checks/``, ``tools/``, ``check.sh``, ``launch.sh`` and ``requirements.txt``. Documentation, caches and runs are left
+``checks/``, ``tools/`` and ``requirements.txt``. Documentation, caches and runs are left
 out. Standard library only: no GPU, no compilation.
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ from hffn_cuda import provenance  # noqa: E402
 
 SHARED = {"kernels": ("common", "kernels", "hffn_cuda"), "ffn": ("common", "ffn")}
 FOLDERS = ("hffn_ffn_cuda", "checks", "tools")
-FILES = ("check.sh", "launch.sh", "requirements.txt")
+FILES = ("requirements.txt",)
 
 
 def files() -> dict[str, str]:

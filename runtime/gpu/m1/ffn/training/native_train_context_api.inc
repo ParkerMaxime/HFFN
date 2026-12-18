@@ -91,6 +91,30 @@ extern "C" int hffn_train_stage_forward(HffnTrainContext *context,uint32_t slot)
 extern "C" int hffn_train_stage_backward(HffnTrainContext *context,uint32_t slot) {
   return api_call([&] { if(!context)throw std::invalid_argument("null context"); context->staged_backward(slot); return 0; },1);
 }
+extern "C" int hffn_train_arm_bound_gradients(HffnTrainContext *context) {
+  return api_call([&] { if(!context)throw std::invalid_argument("null context"); context->arm_bound_gradients(); return 0; },1);
+}
+// The 4-argument bound backward (hffn_train_stage_backward_bound) does not exist: a bound context has the saved route only
+// (hffn_train_stage_backward_saved); the ffn leaf's unbound contexts never had it.
+extern "C" int hffn_train_stage_backward_saved(HffnTrainContext *context,uint32_t slot,void *metal_buffer,uint64_t byte_offset,
+                                               uint64_t count,void *z_buffer,uint64_t z_offset,void *h_buffer,uint64_t h_offset) {
+  return api_call([&] {
+    if(!context || !metal_buffer || !z_buffer || !h_buffer)throw std::invalid_argument("null context/destination/z/h");
+    context->staged_backward_saved(slot,(__bridge id<MTLBuffer>)metal_buffer,byte_offset,count,
+                                   (__bridge id<MTLBuffer>)z_buffer,z_offset,(__bridge id<MTLBuffer>)h_buffer,h_offset);return 0;
+  },1);
+}
+extern "C" int hffn_train_arm_bound_input(HffnTrainContext *context) {
+  return api_call([&] { if(!context)throw std::invalid_argument("null context"); context->arm_bound_input(); return 0; },1);
+}
+extern "C" int hffn_train_stage_update_bound(HffnTrainContext *context,void *metal_buffer,uint64_t byte_offset,uint64_t count,
+                                             void *external,void **created,int flush) {
+  return api_call([&] {
+    if(!context || !metal_buffer)throw std::invalid_argument("null context/source");
+    if(created)*created=nullptr;
+    context->staged_update_bound((__bridge id<MTLBuffer>)metal_buffer,byte_offset,count,external,created,flush!=0);return 0;
+  },1);
+}
 extern "C" int hffn_train_stage_update(HffnTrainContext *context) {
   return api_call([&] { if(!context)throw std::invalid_argument("null context"); context->update(); return 0; },1);
 }
@@ -169,7 +193,23 @@ extern "C" int hffn_train_reset(HffnTrainContext *context,const float *values,ui
   },1);
 }
 extern "C" uint32_t hffn_train_completed_updates(HffnTrainContext *context) { return context ? context->completed : 0; }
-extern "C" void hffn_train_destroy(HffnTrainContext *context) { delete context; }
+// out[0] = live bytes of the buffers this context created, out[1] = their high-water mark.
+extern "C" int hffn_train_native_allocation(HffnTrainContext *context, uint64_t *out) {
+  return api_call([&] {
+    if(!context || !out)throw std::invalid_argument("null context/out");
+    out[0]=context->native_ledger.live();out[1]=context->native_ledger.high_water;return 0;
+  },1);
+}
+// TEST ENTRIES (never called by a production entry): a caller-owned snapshot of the context's weak-reference ledger. It holds the
+// weak references and sizes, so that after hffn_train_destroy the harness reads how many of the context's buffers are still alive.
+extern "C" void *hffn_train_test_ledger_snapshot(HffnTrainContext *context) {
+  @autoreleasepool { return context ? new NativeLedger(context->native_ledger) : nullptr; }
+}
+extern "C" int hffn_train_test_ledger_live(void *snapshot, uint64_t *out) {
+  @autoreleasepool { if(!snapshot||!out)return 1; *out=static_cast<NativeLedger*>(snapshot)->live(); return 0; }
+}
+extern "C" void hffn_train_test_ledger_free(void *snapshot) { @autoreleasepool { delete static_cast<NativeLedger*>(snapshot); } }
+extern "C" void hffn_train_destroy(HffnTrainContext *context) { @autoreleasepool { delete context; } }
 extern "C" int hffn_training_cli(int argc,const char *argv[]) {
   const int result=api_call([&] {return prepare_and_run(argc,argv,nullptr,nullptr);},1);
   if(result && !api_error.empty())std::fprintf(stderr,"native training: %s\n",api_error.c_str());

@@ -14,9 +14,9 @@ No dense `W_up` or `W_down`, no dense gradient or AdamW moment and no mask exist
 only in the dense control of a check and in the float64 oracle. One call processes the whole block of `N` tokens.
 
 This folder is **one tree, to be used and copied as one tree**: the leaves find the shared levels above them (as the first
-ancestor folder that holds them), so they work wherever `runtime/` is placed, with no path to set. It is the second
-published version (v2), which replaces v1: a unified runtime of sixteen leaves, measured against its predecessor (A) and
-against dense in the same processes, with its losses written as limits (see *Degree of optimisation*). Results:
+ancestor folder that holds them), so they work wherever `runtime/` is placed, with no path to set. It is the third
+published version (v3), which replaces v2: a unified runtime of sixteen leaves, measured against its predecessor (A, v2) and
+against dense in the same processes, with its limits written down (see *Degree of optimisation*). Results:
 [`RESULTS.md`](RESULTS.md) for the protocol, the runs and the limits that apply to every leaf, and the `RESULTS.md` of each
 leaf for its tables.
 
@@ -49,10 +49,12 @@ Shared levels, each at the highest level it covers (a leaf never carries its own
 
 | Level | Folder | Holds |
 |---|---|---|
+| Index bounds | [`common/bounds`](common/bounds/README.md) | the guard of the persistent index and offset types of the kernels, shared by the x86 and Nvidia leaves |
 | FFN, all hardware | [`common/ffn`](common/ffn/README.md) | deterministic generator and fingerprints of the test layers, float64 oracle, dense PyTorch reference |
-| Pythia, all hardware | [`common/pythia`](common/pythia/README.md) | export reader, two-arm loader, end-to-end token check, training gates, request-level timing harness, prompt-token generator, source verification |
+| Pythia, all hardware | [`common/pythia`](common/pythia/README.md) | export reader, two-arm loader, end-to-end token check, training gates, prompt-token generator, source verification |
 | CPU FFN training | [`cpu/common/ffn/training`](cpu/common/ffn/training/README.md) | the training step, module, checkpoint API and the check batch of the M1 and x86 FFN training leaves |
 | CPU LLM training | [`cpu/common/llm/training`](cpu/common/llm/training/README.md) | the G4 training kernel and its binding, the compact runtime and the gates of the M1 and x86 LLM training leaves |
+| M1 CPU | [`cpu/m1/common`](cpu/m1/common/README.md) | the build bundle of the M1 training kernel, read by the M1 FFN and LLM training leaves |
 | CPU build recipes | [`cpu/common/recipe`](cpu/common/recipe/README.md) | the two build calls of the CPU leaves (compact extension, plain dynamic library) |
 | x86 CPU | [`cpu/x86/common`](cpu/x86/common/README.md) | the x86 inference kernel, shared by its four leaves, and its Python build and binding |
 | Nvidia GPU | [`gpu/nvidia/common/kernels`](gpu/nvidia/common/kernels/README.md) | the CUDA kernels and runtime, shared by the four Nvidia leaves |
@@ -63,14 +65,15 @@ Training leaves take the FFN forward from the kernel of their sibling inference 
 
 ## Requirements
 
-- Python 3.10 or later with PyTorch, `numpy`, `transformers` and `safetensors` (the versions of the Mac checks recorded
-  below were PyTorch 2.10.0, transformers 5.9.0, numpy 2.4.3, safetensors 0.7.0). Each leaf with extra requirements has a
+- Python 3.10 or later with PyTorch, `numpy`, `transformers` and `safetensors` (the versions of the Mac checks of the candidate were
+  PyTorch 2.10.0, transformers 5.9.0, numpy 2.4.3, safetensors 0.7.0). Each leaf with extra requirements has a
   `requirements.txt`. The M1 GPU LLM training leaf binds the native context of the FFN training leaf to PyTorch tensors
   and needs PyTorch 2.10.0 exactly.
 - CPU leaves: a C++ compiler (`clang++` on macOS arm64; `g++` 9 or later, 13 or later for the x86 LLM training leaf, on
   Linux x86_64 with AVX2 and FMA). Kernels are built on first use into a `build/` folder of the leaf.
 - Nvidia leaves: CUDA 12, a PyTorch build with CUDA and CuPy for CUDA 12 (kernels are compiled at run time by NVRTC); the
-  checks recorded below used PyTorch 2.8.0 built for CUDA 12.9.
+  checks and the measurements of the candidate used PyTorch 2.8.0 built for CUDA 12.9 (the dense float32 control of the Nvidia
+  LLM training leaf leaves its parity bound under PyTorch 2.14.1).
 - M1 GPU leaves: an Apple GPU with PyTorch MPS. Never set `PYTORCH_ENABLE_MPS_FALLBACK`: the scripts refuse it.
 - `HFFN_PYTHON` names the interpreter the shell scripts use (default `python` of the `PATH`).
 
@@ -84,6 +87,7 @@ $HFFN_ASSETS/pythia/models/base/<model>/                                     bas
 $HFFN_ASSETS/pythia/exports/<model>_sparse<P>_ffn_only/export/layer<k>/hffn_training_compact_g4_v2.pt
 $HFFN_ASSETS/pythia/exports/<model>_sparse<P>_ffn_only/export/manifest_compact_g4_v2.json   read by the CPU FFN training check
 $HFFN_ASSETS/homogeneous/models/<cell>/export/hidden_ffn_format.pt          isolated-FFN exports (cells such as 512_2048_d020)
+                                                                             (also `export/sparse_dense.pt`; read by the M1 CPU FFN inference check)
 ```
 
 `<P>` is the density in percent (10, 20, 30, 50, 70, 80). **Naming:** in these folder names `sparse20` means a density of
@@ -107,42 +111,38 @@ It writes the file in place and the checks compare its SHA-256 with the pinned
 
 ## Verification state of this tree
 
-This tree is the frozen candidate `candidate_v2` (git commit `58653b0ca904d84e53f7e020fbeb67cd5f6dea38`) cleaned for publication: path resolution, comments, removed switches, probe flags and dead
-diagnostics changed, the kernel sources being the measured ones (the `sources/` manifests of the x86 and Nvidia LLM
-leaves and `common/pythia/tools/verify_sources.py` check this). The full every-export checks and gates of the
-candidate are its prerequisites and are not repeated here. The tree was copied alone to an empty folder, outside any
-repository, and on each hardware the native build, the import and a bounded smoke of every leaf were run there, plus the
-targeted parity of the leaves whose executed code the cleaning touched. These checks time nothing; no figure of this
-file is a performance number.
+This tree is the frozen candidate of v3 (the five hardware trees frozen in the candidates `candidate_v3`, `_r1`, `_r2`, `_r3_m1` and `_r4`) cleaned for publication: path resolution, comments, capsule and ablation tags, removed switches and dead code changed; the kernel sources are the measured ones (the `sources/` manifests of the x86 and Nvidia LLM leaves and `common/pythia/hffn_pythia/verify_sources.py` check this). The full every-export checks and gates of the candidate (2026-12-16) are its prerequisites, bound to the trees by their frozen digest, and are not repeated here. The tree is copied alone to an empty folder, outside any repository, and on each hardware the native build and, per leaf, the checks of the table below were run there (2026-12-18; the M1 leaves on the Mac, the x86 and Nvidia leaves on the tower), among them the targeted parity of the leaves whose executed code the cleaning touched (the build-path discovery of the M1 and x86 training leaves, the guard of the x86 FFN inference check, the source manifests of the x86 and Nvidia LLM leaves). These checks time nothing; no figure of this file is a performance number. **Two of the fifteen rows are not passes of the full check of their leaf** and say so: M1 CPU LLM inference (exit 1, only on the final count of exports, one export being given) and Nvidia LLM training (the update-gate test only). The M1 CPU FFN inference leaf received its own check, `check.sh`, on 2026-12-18 (a port of the gate that qualified the leaf, with its entry, exports, `N` set, bound and control rule; it was run on the copy after the other rows, on the 19 exports). Every other row ran the command named and exited 0.
 
-| Hardware | Check run on the copy | Result |
+| Leaf | Check run on the copy | Result |
 |---|---|---|
-| M1 CPU, FFN and LLM inference (`cpu/m1/llm/inference/compact`) | `check.sh check` on the exports of the copy | passed |
-| M1 CPU, FFN training | `check.sh smoke` | passed |
-| M1 CPU, LLM training | smoke on Pythia-70M d20; `parity_hffn_layer_training.py` on one layer | passed |
-| M1 GPU, FFN inference | `smoke_homogeneous_ffn.py` on `256_1024_d010` and on a synthetic layer | passed |
-| M1 GPU, FFN training | `check.sh check` (every gate: build, smokes, forward, backward, AdamW, dense gates, in-process export check) | passed |
-| M1 GPU, LLM inference | `check.sh check` on Pythia-70M d20 (6 of 6 layers, max error 3.8e-05) | passed |
-| M1 GPU, LLM training | `check.sh check` on Pythia-70M d20 (6 of 6 layers, 1 of 1 model step); `validate_optimizer_resume.py` | passed |
-| x86 CPU (EPYC Milan VM), four leaves | FFN inference: 51 tests and 3 layers; FFN training smoke; LLM inference check with its negative control detected; LLM training gates | passed |
-| Nvidia GPU (Quadro RTX 5000 VM), four leaves | FFN inference and training checks; LLM inference check on 1 export; LLM training unit test, context check (21 of 21) and model check (11 of 11) | passed |
+| M1 CPU FFN inference | `check.sh` (the 19 homogeneous exports of `$HFFN_ASSETS/homogeneous/models`, build included), after a `check.sh smoke` | Exit 0 both. Full: 19 of 19 exports, 95 of 95 rows (`N` = 1, 4, 8, 128, 130; the stores entry at `N` = 8, the dual entry elsewhere, as the kernel's own counters read), 0 failed, 19 of 19 positive controls detected (smallest margin 510 times the bound), coverage complete, `check: PASSED`; largest `gap_rel` 2.5e-06 against the bound 1e-4 (dense float32 control: 1.9e-06), the two calls of every row bitwise equal. Smoke: 3 exports, 12 rows, 3 controls, exit 0. sha256 of `check_exports.py`: `9a175ca75e5ebc488d0d45f44b1cada31966d6adca4ff280fe70441706e34647`. Measured on the copy, one Mac, 2026-12-18. |
+| M1 CPU FFN training | `check.sh smoke` | Exit 0 on the second run: gates 2, 2 API and 3 passed on `synth/homog_256_1024`, `synth/homog_512_2048`, `synth/irreg_512_2048`, `pythia70m/d10` and `pythia410m/d80`, batch coverage 5/5. The first run (same command) stopped with exit 1 at its final recheck (`AssertionError: source/asset/artifact drift`); it coincided with the generated file `wikitext2_test_tokens.json` being copied into the tree for the tests, which the source inventory of the check covers (the cause is reported by the run that executed it; the logs do not record the copy), and it is not read as a pass. |
+| M1 CPU LLM inference | `check.sh <base checkpoints dir> <exports dir>` on one export (`pythia70m_sparse10_ffn_only`) | **Exit 1, not a pass of the full check.** On the one export given: 6 of 6 layers `PASSED` (deterministic, max\|y-float64\| 1.33e-05 against 1.71e-05 for dense float32), 0 unexplained HFFN tokens `PASSED`, negative control detected. The script then ends with `check: expected 18 sparse exports, found 1` and `check: FAILED`: that last line, the count of exports, is the only cause of the exit 1 (the check expects the 18 exports of the project and was given one). The every-export check is the candidate's prerequisite and was not repeated. A first run, before the prompt-token file had been generated, stopped on its absence and is not read. |
+| M1 CPU LLM training | `check.sh <base checkpoints dir> <exports dir> <export name>` | Exit 0 on the second run: model gate `PASSED` (worst hffn/dense32 gradient ratio ffn 0.59, non-ffn 0.39, limit 10; worst hffn loss 1.1e-05, limit 1e-04), update gate `PASSED`, `check: PASSED`. A first run, given a wrong path to the base checkpoints, stopped on the loader (`Pythia loader requires ...`) and is not read. |
+| M1 GPU FFN inference | `python -B smoke_homogeneous_ffn.py --synthetic 128 512 256`, then `--model 256_1024 --n 1 4 128` | Exit 0 both: `passed: true`, repeat bitwise true and workspace growth 0 at `N` = 1, 4 and 128 (largest max abs error 6.2e-08 on the synthetic layer, 5.3e-07 on the model layer). |
+| M1 GPU FFN training | `zsh build_train_step_runner.sh`, then `zsh check.sh check` | Exit 0 both. Gates `passed`: the native smokes (route codec, exact GELU, accurate erf), the AdamW runner (max abs error against CPU 8.9e-08), the dense AdamW state (inactive slots 0), the dense learning trajectory (20 epochs, functional and strict pass), and the in-process export gate on 10 exports (160 of 160 planned cells: 40 clean passed, 120 injected faults detected). |
+| M1 GPU LLM inference | `check.sh check <label> <export name>` (`pythia70m_sparse10_ffn_only`) | Exit 0: layers 6 of 6 passed (max error 3.220e-05), `check: PASSED`. This check says nothing of the intermittent parity failure at `N = 512` written as a limit of the leaf. |
+| M1 GPU LLM training | `bash build_bridge.sh`, then `check.sh check <label> <export name>` (`pythia70m_sparse10_ffn_only`) | Exit 0 both: layers 6 of 6 passed, model steps 1 of 1 passed, `check: PASSED`. |
+| x86 FFN inference | the stdlib tests of `tests/` (`python -B -m unittest tests.test_coverage tests.test_rounding_bound`), `python -B coverage.py guard`, then `check_exports.py --scope sampled --models pythia70m --densities 10` | Tests: exit 0, 28 tests `OK` (a first invocation, `unittest discover -s tests -t .`, exited 1 with `Start directory is not importable` because `tests/` is not a package: it ran no test and is not read). The pytest tests of `tests/` were not run in this check. Guard: exit 0 (`guard: ok`). Export check: exit 0, `PASSED` 27/27 rows, 0 failed, controls 27/27 detected, coverage complete at scope `sampled` on a subset of the exports. |
+| x86 FFN training | `check.sh smoke` | Exit 0, batch coverage 5/5 (`synth/irreg_512_2048` last). |
+| x86 LLM inference | `check.sh <base checkpoints dir> <exports dir>` on one export | Exit 0, `check: PASSED`, negative control detected. The source manifest of the leaf was verified by the same `check.sh`. |
+| x86 LLM training | `check.sh <base checkpoints dir> <exports dir> <export name>` | Exit 0, update gate `PASSED`, `check: PASSED`. |
+| Nvidia FFN inference, FFN training | `check.sh` of each of the two leaves | Exit 0 both, `check: PASSED`. Inference: 14 block sizes `N`, largest max abs error against float64 4.9e-06 (tolerance 2e-05), same bits on repeat. Training: the six gates of the homogeneous layer and the three guards true. |
+| Nvidia LLM inference | `check.sh <base checkpoints dir> <exports dir>` on one export | Exit 0, 0 unexplained HFFN tokens, `check: PASSED`. |
+| Nvidia LLM training | `python -B checks/test_update_gate.py` only | **Exit 0, but `check.sh` and `qualification.py` of this leaf were not run on the copy** (`qualification.py` needs a git base, which a copy taken alone outside the repository does not have). Only the update-gate test was run: `test_update_gate: PASSED`. This is not a pass of the leaf's check. |
 
-The LLM leaves ran on one or two exports of the copy (their `check.sh` takes the export names as arguments; with none it
-runs every export): the every-export check belongs to the candidate. The Nvidia checks used the pinned virtual
-environment of the VM (PyTorch 2.8.0, CUDA 12.9). On the M1 GPU the cleaning removed three switches of the Metal
-FFN runtime that were always on (their removal leaves the executed code unchanged in meaning), and the M1 GPU rows above were run on the cleaned tree. On the other
-hardware the checks ran before the last edits, which are comments, messages and a renamed constant of the check scripts;
-no kernel source changed.
+The LLM leaves run on one export of the copy (their `check.sh` takes the export names as arguments; with none it runs every export): the every-export check belongs to the candidate.
 
 ## Degree of optimisation
 
-This is v2 of a unified runtime, not an optimised one. Within each hardware the kernels were chosen by parity and by no
+This is v3 of a unified runtime, not an optimised one. Within each hardware the kernels were chosen by parity and by no
 loss of time or memory against the earlier per-leaf versions; they were not tuned for speed, and where a leaf loses against
-its published predecessor the loss is written as a limit in its `RESULTS.md`. In particular: the CPU kernels use no matrix
+its published predecessor or against dense the loss is written as a limit in `RESULTS.md`; in this version no leaf loses time
+against v2 on its frozen cells and one leaf loses memory on one cell (M1 GPU LLM inference, see its `RESULTS.md`). In particular: the CPU kernels use no matrix
 unit, no AVX-512, AMX, BF16 or INT8 path; the Nvidia kernels are a port of the Metal kernels, with the thresholds first
 measured on an Apple M1; training runs one block of tokens per call and the larger blocks favour the dense control on CPU.
-Several optimisation proposals, each estimated above 2 % on the quantity its leaf is judged on, are not done and are
-carried as written limits. The figures are the base against which they would be measured. The boundary of the format is
+Optimisation proposals remain open on several leaves and are not part of this version; the figures are the base against which
+they would be measured. Three unifications of duplicated code (the x86 inference reverse schedule, the N = 1 sidecar binding of the x86 FFN training leaf, the grad-first write of the M1 LLM training leaf) are open and carried as limits. The boundary of the format is
 reported, not hidden: at high density, metadata and indirection make HFFN slower than dense.
 
 ## What is not included

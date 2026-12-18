@@ -37,7 +37,6 @@ hffn_ffn_cuda/        the leaf entry: cuda_layer(layer) turns a test layer into 
 checks/parity.py      per layer and N: repeatability, distance to float64, the nine forced kernel pairs and the policy
 check.sh              layer fingerprints, then checks.parity; writes runs/check_<UTC>/ (check.log, manifest.json, EXIT)
 launch.sh             check.sh with a log that opens with the GPU, the versions and the source hashes
-bench/                a timing script of the leaf (arms dense, dense_copy, hffn, hffn_copy in ABBA blocks) with its launcher
 tools/provenance.py   tree digest and per-file hashes of the shared kernels, the shared test layers and this leaf
 requirements.txt      torch, cupy-cuda12x, numpy
 ```
@@ -61,8 +60,8 @@ python -B -m checks.parity         # the parity alone
 give the same bits, and `max|y - y_float64| <= 2e-5` against the float64 oracle of the same fixed-support FFN. The distance
 of the dense float32 control and the bit identity of the four sequential pairs are printed without a threshold.
 
-`bench/vm_run.sh smoke|run` is the timing script's launcher; a timing run needs a protocol of its own and is not part of the
-check. The published figures were produced by another bench that is not distributed (see `RESULTS.md`).
+This version ships no timing script. The published figures were produced by a bench that is not distributed (see
+`RESULTS.md` and `runtime/RESULTS.md`); a timing run needs a protocol of its own and is not part of the check.
 
 ## Known limits
 

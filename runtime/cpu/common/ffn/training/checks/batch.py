@@ -104,8 +104,9 @@ def run(args):
     expected,groups,assets=plan(args.assets,args.mode,gates)
     before=source_inventory(); checker={p.name:sha(p) for p in HERE.glob('*.py')}
     artifacts={str(p.relative_to(ROOT)):sha(p) for p in (build.training_lib(),build.inference_lib())}
-    hardware='m1' if gates.INFERENCE_MIN_N==1 else 'x86'
-    if hardware!=args.hardware:raise ValueError('hardware minimum/leaf mismatch')
+    hardware=args.hardware
+    if (hardware=='m1' and gates.INFERENCE_MIN_N!=1) or (hardware=='x86' and gates.INFERENCE_MIN_N not in (1,2)):
+        raise ValueError('hardware minimum/leaf mismatch')
     if (hardware=='m1' and platform.machine()!='arm64') or (hardware=='x86' and platform.machine() not in ('x86_64','AMD64')):
         raise ValueError('host architecture mismatch')
     grid=tuple(gates.GATE_N)

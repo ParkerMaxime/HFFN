@@ -33,6 +33,7 @@ import numpy as np
 
 from . import build
 from hffn_ffn_layers.synth import CompactLayer
+from hffn_index_bounds.index_bounds import check_hidden_major
 
 ROUTES = ("decode", "baseline", "dual")
 MAX_DEFAULT_THREADS = 8
@@ -100,6 +101,9 @@ class CompactKernel:
         """``hidden_owned=False`` keeps only what the recommended routes read (the up arrays and
         the reverse schedule): the hidden-major down arrays, a third of the model, are not
         referenced and the ``baseline`` route is unavailable."""
+        check_hidden_major(layer.d_model, layer.d_ff, layer.up_offsets, layer.up_idx, layer.up_val,
+                           layer.down_offsets, layer.down_idx, layer.down_val,
+                           down_widened=not hidden_owned)  # before any narrowing below (card F01)
         self._lib = ctypes.CDLL(str(build.build()))
         self.threads = threads or default_threads()
         self._groups = hidden_partition(layer, self.threads)

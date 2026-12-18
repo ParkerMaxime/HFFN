@@ -4,7 +4,7 @@
     python -m hffn.provenance --files    the hash of each file, one per line
 
 The tree digest covers the kernel source, the shared test layers (``common/ffn``: ``hffn_ffn_layers/`` and
-``reference/``, keys ``ffn/...``) and the files of ``hffn/``, ``bench/``, ``tests/``, ``reference/`` and
+``reference/``, keys ``ffn/...``) and the files of ``hffn/``, ``tests/``, ``reference/`` and
 ``pyproject.toml`` and ``requirements.txt``; the documentation (README, RESULTS), build products, caches and results are left out, so
 that filling the results into RESULTS.md does not change the digest.
 """
@@ -19,7 +19,7 @@ from hffn_ffn_layers import layers as shared
 from . import build
 
 ROOT = build.ROOT
-FOLDERS = ("hffn", "bench", "tests", "reference")
+FOLDERS = ("hffn", "tests", "reference")
 SHARED_FOLDERS = ("hffn_ffn_layers", "reference")
 SKIP = {"__pycache__", "build", "results", ".pytest_cache", ".venv"}
 

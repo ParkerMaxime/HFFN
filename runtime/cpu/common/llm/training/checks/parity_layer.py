@@ -62,11 +62,17 @@ def adapt_synthetic_layer(layer) -> HFFNCompactG4Layer:
     return adapted
 
 
-def targets(export_dir: Path):
-    """Export layers plus the shared synthetic edge cases used by the CPU FFN training gates."""
+def targets(export_dir: Path, only: list[int] | None = None):
+    """Export layers (every one, or those of `only`) plus the shared synthetic edge cases used by the CPU FFN training
+    gates."""
     paths = sorted(export_dir.glob("layer*/hffn_training_compact_g4_v2.pt"), key=lambda p: int(p.parent.name[5:]))
     if not paths:
         raise SystemExit(f"no compact layer under {export_dir}")
+    if only is not None:
+        missing = sorted(set(only) - {int(p.parent.name[5:]) for p in paths})
+        if missing:
+            raise SystemExit(f"--layers: no layer {missing} in {export_dir}")
+        paths = [p for p in paths if int(p.parent.name[5:]) in set(only)]
     rows = [(f"export/{path.parent.name}", load_hffn_compact_g4_layer(path), None) for path in paths]
     root = next(p for p in Path(__file__).resolve().parents if (p / "runtime" / "common" / "pythia" / "hffn_pythia").is_dir())
     sys.path.insert(0, str(root / "runtime/common/ffn"))
@@ -97,11 +103,13 @@ def main() -> int:
     parser.add_argument("--torch-threads", type=int, default=1)
     parser.add_argument("--suppress-z", action="store_true", help="negative control: alias N = 1 z and h destinations")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--layers", type=int, nargs="+", help="only these export layers (sampled scope of check_core.sh); "
+                        "the synthetic cases always run")
     args = parser.parse_args()
     if any(n < 1 for n in args.ns):
         parser.error("every N must be positive")
     torch.set_num_threads(args.torch_threads)
-    layer_rows = targets(args.export_dir)
+    layer_rows = targets(args.export_dir, args.layers)
     from hffn_ffn_layers import layers as synthetic  # noqa: E402
     layers = [entry[1] for entry in layer_rows]
     runtime = HFFNCompactG4TrainingRuntime(layers)
@@ -149,7 +157,8 @@ def main() -> int:
         print(f"{args.export_dir.parent.name} [sibling inference, N = {n}]: {len(layers)} layers, worst relative gap "
               + ", ".join(f"{name} {max(row[name] for row in n_rows):.1e}" for name in QUANTITIES), flush=True)
     failed = [name for name in QUANTITIES if not worst[name] <= TOLERANCE] + ([] if finite else ["finite"])
-    result = {"export": args.export_dir.parent.name, "ns": args.ns, "seed": args.seed, "tolerance": TOLERANCE,
+    result = {"export": args.export_dir.parent.name, "layers": args.layers or "all", "ns": args.ns, "seed": args.seed,
+              "tolerance": TOLERANCE,
               "forward": "sibling_inference", "suppressed_z_negative_control": args.suppress_z, "worst": worst,
               "worst_abs": {name: max(row[f"{name}_abs"] for row in rows) for name in QUANTITIES},
               "rows": rows, "passed": not failed, "failed": failed}
